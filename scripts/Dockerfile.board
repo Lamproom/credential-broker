@@ -1,0 +1,23 @@
+# Builder image for broker-board (GTK 4, WebKitGTK 6, gtk4-layer-shell).
+FROM debian:trixie
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+      git \
+      gcc \
+      libc6-dev \
+      pkg-config \
+      libgtk-4-dev \
+      libwebkitgtk-6.0-dev \
+      libgtk4-layer-shell-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG GO_VERSION=1.27.5
+RUN set -eux; \
+    curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" | tar -C /usr/local -xz; \
+    /usr/local/go/bin/go version
+
+ENV PATH=/usr/local/go/bin:$PATH

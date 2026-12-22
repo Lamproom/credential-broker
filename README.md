@@ -7,7 +7,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Lamproom/credential-broker/actions/workflows/ci.yml"><img src="https://github.com/Lamproom/credential-broker/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/Lamproom/credential-broker/releases/latest"><img src="https://img.shields.io/github/v/release/Lamproom/credential-broker?color=88c0d0&amp;label=release" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/Linux%20%C2%B7%20macOS%20%C2%B7%20Windows%20%C2%B7%20Android-a3be8c" alt="Linux, macOS, Windows and Android">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b48ead" alt="MIT license"></a>
@@ -236,13 +235,7 @@ Every failure an agent can hit has a stable `error` code. The full table is in t
 
 Linux, macOS, or Windows (see [Platforms](#platforms)). The stock `age` CLI is optional but worth having for [recovery](#recovering-without-broker).
 
-Download the archive for your platform from [Releases](https://github.com/Lamproom/credential-broker/releases/latest) and put `broker` and `broker-dialog` together on your `PATH` (`~/.local/bin` works). The Linux archive also has `broker-board`, the [Signal Box](#signal-box) panel; it goes beside them too, and needs GTK 4, WebKitGTK 6 and gtk4-layer-shell (Debian 13, Ubuntu 25.04, or newer). The Android app is there too, as an APK (see [The Android app](#the-android-app)). `SHA256SUMS` has the checksums, and `gh attestation verify FILE --repo Lamproom/credential-broker` checks that a file came from this repo's release workflow. The Linux builds need GTK 3 and WebKitGTK 4.1 installed; the macOS build is universal and already signed with the hardened runtime. A browser download on macOS is quarantined and Gatekeeper refuses it, so clear that once:
-
-```sh
-xattr -d com.apple.quarantine broker broker-dialog
-```
-
-Or build from source with Go:
+Download the archive for your platform (`linux_amd64`, `windows_amd64`, or Android APK) from [Releases](https://github.com/Lamproom/credential-broker/releases/latest) and put `broker` and `broker-dialog` together on your `PATH` (`~/.local/bin` works). The Linux archive also has `broker-board`, the [Signal Box](#signal-box) panel; it goes beside them too, and needs GTK 4, WebKitGTK 6 and gtk4-layer-shell (Debian 13, Ubuntu 25.04, or newer). `SHA256SUMS` has the checksums. The Linux builds need GTK 3 and WebKitGTK 4.1 installed. macOS and `aarch64` Linux build from source with Go:
 
 ```sh
 git clone https://github.com/Lamproom/credential-broker
@@ -283,7 +276,7 @@ brew install age age-plugin-se          # and age-plugin-yubikey ykman for a Yub
 codesign --force --sign - --options runtime ~/.local/bin/broker ~/.local/bin/broker-dialog
 ```
 
-The `codesign` line (for builds from source; release builds come signed) matters. It turns on the hardened runtime, under which no other process of yours can attach to broker or read its memory, and that's what protects the approver and the grant agent while they hold secrets. Sign again after every build.
+The `codesign` line matters. It turns on the hardened runtime, under which no other process of yours can attach to broker or read its memory, and that's what protects the approver and the grant agent while they hold secrets. Sign again after every build.
 
 ### Windows
 
