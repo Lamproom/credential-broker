@@ -5,12 +5,12 @@
 name = "Signal Box"
 repo = "https://github.com/Lamproom/credential-broker#signal-box"
 language = "Go"
-# Its module in packages/waybar/.config/waybar/config.jsonc.
+# Its lamp in Gantry's suite layout.
 module = "custom/broker"
 # "Signal Box for <purpose>" in the README's list of the suite.
 purpose = "the secrets agents hold"
 # The "In the bar" cell of the suite table.
-lamp = "A pie that drains with the soonest grant, a key while an agent asks"
+lamp = "A draining frost ring for the soonest grant, pulsing amber inside while an agent asks"
 # Scripts and programs it replaced. dot-files' build fails if a doc still
 # mentions one outside a sentence that says it was replaced.
 retired = []

@@ -760,7 +760,7 @@ PANELS = {**{k: (lambda k=k: panel(STATES[k])) for k in STATES},
 # to draw the panel in its own tour, so keep the panel's code above it and
 # the story below it.
 
-from bar import BAR_Y, W as DESK_W  # noqa: E402
+from bar import BAR_H, BAR_Y, W as DESK_W  # noqa: E402
 from svgkit import CAUTION, CUT, DIM, FG, FROST, GO, Svg, at, visible_points  # noqa: E402
 
 T = 16.0  # loop seconds
@@ -778,9 +778,7 @@ RESET = 15.3
 STILL = 8.9  # reduced motion: the panel open on Live, the deploy done
 
 ALT = (
-    "A dark desktop under a floating waybar of frosted pills, whose Signal Box lamp is a frost pie with a 6 beside "
-    "it. In a terminal Claude runs broker exec --request for CLOUDFLARE_API_TOKEN to deploy storefront. The lamp "
-    "turns to an amber key and broker's request window springs up: the secret, the hour asked for, the chain that "
+    "A dark desktop under a floating Gantry bar of frosted pills, whose Signal Box draining ring is frost with a 6 beside it. In a terminal Claude runs broker exec --request for CLOUDFLARE_API_TOKEN to deploy storefront. The ring pulses amber inside and broker's request window springs up: the secret, the hour asked for, the chain that "
     "asked, the directory, the command, the agent's reason, and Touch your YubiKey to approve, with its countdown "
     "running. A touch grants it for 1h and the window closes; the deploy runs with the token shown as "
     "[REDACTED:CLOUDFLARE_API_TOKEN], and the lamp reads 7. A click on the lamp opens the Signal Box panel on Live: "
@@ -794,6 +792,7 @@ hero = kit.Hero(T, STILL, ALT, made_by="artwork/hero/hero.py with dot-files' doc
     # The bar names the focused window: the agent's terminal, then the
     # request window while it asks.
     "hyprland/window": [(0.0, "storefront"), (OPEN_REQ, "request"), (CLOSE_REQ + 0.17, "storefront")],
+    "custom/tannoy": [(0.0, "stopped")],
     "custom/broker": [(ASK, "asking"), (TOUCH, "granted"), (CLICK_REVOKE + LAG, "live")],
 })
 hero.defs.append(PULSE_CSS)
@@ -803,7 +802,7 @@ hero.defs.append(PULSE_CSS)
 # and the media pill), and higher up while the request window asks, since
 # Hyprland centers it on the screen (the bar is out of view there, so the
 # camera may also slide left to show the window whole).
-VIEW = kit.View(720, BAR_Y + 34 - kit.CANVAS_H, 1200)
+VIEW = kit.View(720, BAR_Y + BAR_H - kit.CANVAS_H, 1200)
 hero.view(VIEW)
 hero.view(replace(VIEW, x=705, y=225), CAM_UP)
 hero.view(VIEW, CAM_DOWN)
