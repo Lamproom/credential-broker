@@ -1,6 +1,7 @@
 package board
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,6 +15,11 @@ type Theme struct {
 	// Font is the font family every drawer uses, from bar-anchor's
 	// style.css.
 	Font string `json:"font,omitempty"`
+	// Vars are CSS custom property overrides (--panel, --fg, etc.) read from
+	// $XDG_STATE_HOME/lamproom/theme.json.
+	Vars map[string]string `json:"vars,omitempty"`
+	// Light is true for light themes (such as Paper) so shadows soften.
+	Light bool `json:"light,omitempty"`
 	// CSS is the user's own stylesheet, applied last.
 	CSS string `json:"css,omitempty"`
 }
@@ -71,12 +77,93 @@ func DrawersCSS(home string) string {
 	return filepath.Join(dir, "bar-anchor", "style.css")
 }
 
+// LamproomThemePath returns $XDG_STATE_HOME/lamproom/theme.json (or
+// ~/.local/state/lamproom/theme.json), honoring BAR_ANCHOR_STATE_DIR.
+func LamproomThemePath(home string) string {
+	if ov := os.Getenv("BAR_ANCHOR_STATE_DIR"); ov != "" && filepath.IsAbs(ov) {
+		return filepath.Join(ov, "theme.json")
+	}
+	dir := os.Getenv("XDG_STATE_HOME")
+	if dir == "" || !filepath.IsAbs(dir) {
+		dir = filepath.Join(home, ".local", "state")
+	}
+	return filepath.Join(dir, "lamproom", "theme.json")
+}
+
+type lamproomThemeDoc struct {
+	Theme  string            `json:"theme"`
+	Light  bool              `json:"light"`
+	Colors map[string]string `json:"colors"`
+}
+
+// LoadPalette reads CSS custom property overrides from a Lamproom theme.json.
+func LoadPalette(path string) (vars map[string]string, light bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	var doc lamproomThemeDoc
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return nil, false
+	}
+	if len(doc.Colors) == 0 {
+		return nil, doc.Light
+	}
+	keys := map[string]string{
+		"panel_rgba": "--panel",
+		"border":     "--border",
+		"tile":       "--tile",
+		"tile_hover": "--tile-hover",
+		"menu":       "--menu",
+		"well":       "--well",
+		"track":      "--track",
+		"fg":         "--fg",
+		"bright":     "--bright",
+		"dim":        "--dim",
+		"ink":        "--ink",
+		"accent":     "--accent",
+		"go":         "--go",
+		"caution":    "--caution",
+		"burn":       "--burn",
+		"stop":       "--stop",
+		"frost":      "--frost",
+		"violet":     "--violet",
+		"idle":       "--idle",
+		"hint":       "--hint",
+	}
+	out := make(map[string]string, len(keys))
+	for src, dst := range keys {
+		if v := strings.TrimSpace(doc.Colors[src]); v != "" {
+			out[dst] = v
+		}
+	}
+	if _, ok := out["--panel"]; !ok {
+		if v := strings.TrimSpace(doc.Colors["panel"]); v != "" {
+			out["--panel"] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil, doc.Light
+	}
+	return out, doc.Light
+}
+
 // LoadTheme builds the panel's theme: the drawers' font from drawersCSS,
-// and the user's own userCSS on top.
+// active palette tokens from Lamproom's theme.json, and the user's own
+// userCSS on top.
 func LoadTheme(drawersCSS, userCSS string) Theme {
+	home, _ := os.UserHomeDir()
+	return LoadThemeWithPalette(drawersCSS, userCSS, LamproomThemePath(home))
+}
+
+// LoadThemeWithPalette is like LoadTheme with an explicit theme.json path.
+func LoadThemeWithPalette(drawersCSS, userCSS, paletteJSON string) Theme {
 	var t Theme
 	if b, err := os.ReadFile(drawersCSS); err == nil {
 		t.Font = DrawerFont(string(b))
+	}
+	if paletteJSON != "" {
+		t.Vars, t.Light = LoadPalette(paletteJSON)
 	}
 	if b, err := os.ReadFile(userCSS); err == nil {
 		t.CSS = string(b)

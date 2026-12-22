@@ -84,6 +84,7 @@ func newRoot(version string) *cobra.Command {
 		newLogCmd(),
 		newBarCmd(),
 		newBoardCmd(),
+		newDoctorCmd(),
 		newLsCmd(),
 		newExecCmd(),
 		newRequestCmd(),

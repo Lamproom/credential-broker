@@ -329,6 +329,8 @@ func (s *boardServer) show(a *board.Anchor, tab string) error {
 	s.opening++
 	opening := s.opening
 	s.mu.Unlock()
+	home, _ := os.UserHomeDir()
+	s.send(map[string]any{"type": "theme", "theme": board.LoadTheme(board.DrawersCSS(home), s.p.BoardCSS())})
 	s.push()
 	if b, err := json.Marshal(anchor); err == nil {
 		fmt.Fprintf(s.stderr, "board: show anchor %s\n", b)

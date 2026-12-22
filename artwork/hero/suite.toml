@@ -29,4 +29,4 @@ setup = [
   "sudo systemctl enable --now pcscd.socket",
 ]
 # Run after installing (and stowing) to check the setup.
-check = []
+check = ["broker doctor"]

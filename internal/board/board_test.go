@@ -127,14 +127,21 @@ window.drawerish { font-family: cursive; }
 	}
 
 	dir := t.TempDir()
+	t.Setenv("BAR_ANCHOR_STATE_DIR", filepath.Join(dir, "state"))
 	drawers, user := filepath.Join(dir, "style.css"), filepath.Join(dir, "board.css")
-	if th := LoadTheme(drawers, user); th != (Theme{}) {
+	if th := LoadTheme(drawers, user); th.Font != "" || th.CSS != "" || th.Light || len(th.Vars) != 0 {
 		t.Fatalf("missing files: %+v", th)
 	}
 	os.WriteFile(drawers, []byte(css), 0o600)
 	os.WriteFile(user, []byte("#panel { width: 500px; }"), 0o600)
 	if th := LoadTheme(drawers, user); th.Font != `"PragmataPro Liga", monospace` || th.CSS != "#panel { width: 500px; }" {
 		t.Fatalf("got %+v", th)
+	}
+	pal := filepath.Join(dir, "theme.json")
+	os.WriteFile(pal, []byte(`{"theme":"paper","light":true,"colors":{"panel_rgba":"rgba(247, 243, 234, 0.98)","tile_hover":"#e2dac8","burn":"#933f18"}}`), 0o600)
+	th := LoadThemeWithPalette(drawers, user, pal)
+	if !th.Light || th.Vars["--panel"] != "rgba(247, 243, 234, 0.98)" || th.Vars["--tile-hover"] != "#e2dac8" || th.Vars["--burn"] != "#933f18" {
+		t.Fatalf("palette theme: %+v", th)
 	}
 }
 
