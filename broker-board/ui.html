@@ -16,6 +16,7 @@
     --fg: #c5c8c6; --bright: #eceeed; --dim: #9ea6b2; --ink: #1b1d20;
     --accent: #88c0d0; --go: #a3be8c; --caution: #ebcb8b; --stop: #ea858e;
     --frost: #88c0d0; --violet: #b48ead; --idle: #8a919c; --hint: #4b515b;
+    --scrim-subtle: rgba(10, 12, 16, 0.26); --scrim-strong: rgba(10, 12, 16, 0.48);
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
@@ -27,13 +28,15 @@
   ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--fg) 18%, transparent); border-radius: 2px; }
   ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 
-  #backdrop { position: fixed; inset: 0; }
+  #backdrop { position: fixed; inset: 0; background: transparent; transition: background-color 140ms ease; }
+  #backdrop.scrim-subtle { background: var(--scrim-subtle); }
+  #backdrop.scrim-strong { background: var(--scrim-strong); }
   #panel:focus, #panel:focus-visible { outline: none; }
   /* The panel opens and closes by script (the motion section below): it
      slides, fades and unfolds a rounded clip, and never scales. */
   #panel { position: fixed; width: 460px; display: flex; flex-direction: column; overflow: hidden;
-    padding: 12px 12px 0; background: var(--panel); border: 1px solid var(--border); border-radius: 16px;
-    box-shadow: 0 20px 50px rgba(0,0,0,.55), 0 0 0 1px rgba(0,0,0,.35); visibility: hidden; }
+    padding: 12px 12px 0; background: var(--menu); border: 1px solid var(--border); border-radius: 16px;
+    box-shadow: 0 24px 60px rgba(0,0,0,.62), 0 0 0 1px rgba(0,0,0,.35); visibility: hidden; }
   #panel.open, #panel.closing { visibility: visible; }
   /* Switching tabs keeps everything on screen: the new tab's body slides in
      a few pixels from the side it came from, without fading out first. */
@@ -59,16 +62,16 @@
   header .name i.open { background: var(--stop); }
 
   nav { display: flex; gap: 2px; }
-  nav button { flex: 1; background: transparent; border: 0; padding: 4px 10px; border-radius: 8px; color: var(--dim); cursor: pointer; white-space: nowrap;
-    transition: background-color .2s, color .2s; }
-  nav button:hover { color: var(--fg); }
+  nav button { flex: 1; background: transparent; border: 1px solid transparent; padding: 4px 10px; border-radius: 8px; color: var(--dim); cursor: pointer; white-space: nowrap;
+    transition: background-color .2s, border-color .2s, color .2s; }
+  nav button:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 5%, transparent); }
   nav button .n { color: var(--dim); margin-left: 5px; }
   nav button.n-amber .n { color: var(--stop); font-weight: 700; }
-  nav button[aria-selected="true"] { background: var(--tile-hover); color: var(--fg); }
+  nav button[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 12%, transparent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--bright); font-weight: 700; }
 
   main { flex: 1; overflow-y: auto; padding: 10px 0; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
-  footer { padding: 7px 4px 9px; border-top: 1px solid var(--border); color: var(--dim); font-size: 11px; }
-  footer b { color: var(--fg); font-weight: 400; }
+  footer { padding: 8px 4px 10px; border-top: 1px solid var(--border); color: var(--dim); font-size: 11px; }
+  footer b { color: var(--bright); background: var(--tile); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; font-weight: 700; font-size: 10.5px; }
 
   .tile { background: var(--tile); border: 1px solid transparent; border-radius: 11px; padding: 9px 10px;
     transition: background-color .25s, border-color .35s; }
@@ -82,7 +85,7 @@
   .btn.warn:hover { border-color: var(--stop); color: var(--stop); }
   .btn.go { border-color: color-mix(in srgb, var(--go) 50%, transparent); color: var(--go); }
   .btn.go:hover { border-color: var(--go); }
-  .btn kbd { font: inherit; font-size: 10.5px; font-weight: 700; color: var(--bright); background: var(--hint); border-radius: 4px; padding: 0 5px; margin-left: 6px; }
+  .btn kbd { font: inherit; font-size: 10.5px; font-weight: 700; color: var(--bright); background: var(--tile); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; margin-left: 6px; }
   .empty { text-align: center; padding: 18px 4px; font-size: 12px; color: var(--dim); }
   .empty b { display: block; color: var(--fg); font-weight: 700; margin-bottom: 4px; }
   .note { font-size: 11px; color: var(--dim); padding: 0 2px; margin: 0; }
@@ -92,7 +95,7 @@
     transition: background-color .25s, border-color .35s, opacity .3s, transform .34s cubic-bezier(.5,0,.75,0); }
   .grant.changed { border: 1px dashed var(--border); }
   /* Last, so the selection shows on a tile in any state. */
-  .grant.sel, .missed.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .grant.sel, .missed.sel { background: color-mix(in srgb, var(--tile) 92%, var(--accent) 8%); border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), inset 3px 0 0 var(--accent); }
   .grant.gone { opacity: 0; transform: translateX(36px); }
   .ring { width: 44px; height: 44px; grid-row: span 3; }
   .ring text { font: 10px var(--font); fill: var(--bright); text-anchor: middle; dominant-baseline: central; }
@@ -136,8 +139,8 @@
   .ep .s { color: var(--dim); min-width: 0; overflow-wrap: anywhere; }
   .ep .s .a { color: var(--caution); } .ep .s .l { color: var(--frost); } .ep .s .r { color: var(--stop); }
 
-  .filter { display: flex; gap: 8px; align-items: center; background: transparent; border: 1px solid var(--border); border-radius: 8px; min-height: 26px; padding: 0 8px; }
-  .filter:focus-within { border-color: var(--accent); }
+  .filter { display: flex; gap: 8px; align-items: center; background: var(--well); border: 1.5px solid var(--border); border-radius: 8px; min-height: 30px; padding: 0 10px; transition: border-color 140ms, box-shadow 140ms; }
+  .filter:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent); }
   .filter span { color: var(--dim); }
   .filter input { flex: 1; background: none; border: 0; color: var(--fg); font: inherit; outline: none; user-select: text; -webkit-user-select: text; }
   .filter input::placeholder { color: var(--dim); opacity: 1; }
@@ -215,6 +218,7 @@
   }
 
   let snap = null, skew = 0, anchor = null, tab = "live", open = false, sel = 0, filterText = "";
+  let drawerCfg = { scale_factor: 1, auto_width: true, scrim: "strong", panel_alpha: 1 };
   // opening is the number broker gave the last show. run counts shows and
   // hides, so that a step of one that another has overtaken is dropped.
   // ending is the close whose animation is running.
@@ -266,10 +270,26 @@
   // ---------- placement: the panel sits against the bar's edge, centered
   // on the click and clamped to the screen; it unfolds out of the click.
   const GAP = 10, SIDE = 10;
+  function effectiveWidth(base) {
+    const f = drawerCfg.scale_factor || 1;
+    if (!drawerCfg.auto_width || Math.abs(f - 1) < 1e-3 || base > 700) return base;
+    const scaled = Math.round(Math.round(base * f) / 2) * 2;
+    if (f > 1) return Math.max(scaled, Math.round(Math.round(400 * f) / 2) * 2);
+    return Math.max(scaled, 320);
+  }
+  function syncScrim(isOpen) {
+    const bd = $("backdrop");
+    bd.classList.remove("scrim-subtle", "scrim-strong");
+    if (!isOpen) return;
+    if (drawerCfg.scrim === "subtle") bd.classList.add("scrim-subtle");
+    else if (drawerCfg.scrim !== "off") bd.classList.add("scrim-strong");
+  }
   function place() {
     const p = $("panel");
     const sw = window.innerWidth, sh = window.innerHeight;
-    const pw = Math.min(460, sw - 2 * SIDE), ph = Math.min(640, sh - 2 * GAP);
+    const f = drawerCfg.scale_factor || 1;
+    const pw = Math.min(effectiveWidth(460), sw - 2 * SIDE);
+    const ph = Math.min(Math.round(640 * Math.max(1, f)), sh - 2 * GAP);
     p.style.width = pw + "px"; p.style.height = ph + "px";
     const cx = (x) => Math.min(Math.max(x, SIDE), Math.max(SIDE, sw - pw - SIDE));
     const cy = (y) => Math.min(Math.max(y, GAP), Math.max(GAP, sh - ph - GAP));
@@ -331,6 +351,7 @@
       playIn(mine);
       p.classList.add("open");
       open = true;
+      syncScrim(true);
       setTimeout(() => p.focus(), 30);
     };
     // A frame callback, with a timer in case the view gets no frame yet.
@@ -346,6 +367,7 @@
     // The window lets go of the pointer and the keyboard first.
     post({ type: "closing", opening, why: why || "" });
     open = false;
+    syncScrim(false);
     if (document.activeElement) document.activeElement.blur();
     const p = $("panel");
     p.classList.add("closing");
@@ -838,10 +860,44 @@
     }
     let css = vars.length ? ":root{" + vars.join(";") + ";}" : "";
     if (th.light) {
-      css += "#panel{box-shadow:0 18px 42px rgba(27,24,20,.18),0 0 0 1px rgba(27,24,20,.10);}";
+      css += "#panel{box-shadow:0 22px 54px rgba(27,24,20,.22),0 0 0 1px rgba(27,24,20,.12);}";
+    }
+    const nextCfg = { scale_factor: 1, auto_width: true, scrim: "strong", panel_alpha: 1 };
+    if (th.drawer && typeof th.drawer === "object") {
+      const df = Number(th.drawer.scale_factor);
+      if (Number.isFinite(df) && df >= 0.8 && df <= 1.6) nextCfg.scale_factor = df;
+      if (typeof th.drawer.auto_width === "boolean") nextCfg.auto_width = th.drawer.auto_width;
+      if (th.drawer.scrim === "off" || th.drawer.scrim === "subtle" || th.drawer.scrim === "strong") {
+        nextCfg.scrim = th.drawer.scrim;
+      }
+      const da = Number(th.drawer.panel_alpha);
+      if (Number.isFinite(da) && da >= 0.5 && da <= 1.0) nextCfg.panel_alpha = da;
+    }
+    drawerCfg = nextCfg;
+    if (drawerCfg.panel_alpha < 0.999) {
+      const pct = Math.round(drawerCfg.panel_alpha * 1000) / 10;
+      css += `#panel{background:color-mix(in srgb,var(--menu) ${pct}%,transparent);}`;
+    }
+    const f = drawerCfg.scale_factor;
+    if (Math.abs(f - 1) >= 1e-3) {
+      const s = (px) => (Math.round(px * f * 2) / 2) + "px";
+      const si = (px) => Math.round(px * f) + "px";
+      css += `body{font-size:${s(13)};}`
+        + `#panel{padding:${si(12)} ${si(12)} 0;}`
+        + `header .name{font-size:${s(12)};}`
+        + `header .meta,.chip,footer,.note,.gwho,.guse,.vrow .d,.vrow .f{font-size:${s(11)};}`
+        + `footer b,.btn kbd,.gnames .bundle,.says small{font-size:${s(10.5)};}`
+        + `.btn,.kv,.says,.waiting,.missed,.ep,.vrow{font-size:${s(11.5)};}`
+        + `.strip,.empty{font-size:${s(12)};}`
+        + `.sect,.vstats span,.vrow .tr{font-size:${s(10)};font-weight:700;}`
+        + `.gnames{font-size:${s(13.5)};}`
+        + `.vstats b{font-size:${s(17)};}`
+        + `.filter{min-height:${si(30)}px;padding:0 ${si(10)}px;}`;
     }
     $("theme").textContent = css;
     $("user").textContent = th.css || "";
+    syncScrim(open);
+    if (open) place();
   }
   function receive(line) {
     let m;

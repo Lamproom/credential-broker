@@ -138,10 +138,18 @@ window.drawerish { font-family: cursive; }
 		t.Fatalf("got %+v", th)
 	}
 	pal := filepath.Join(dir, "theme.json")
-	os.WriteFile(pal, []byte(`{"theme":"paper","light":true,"colors":{"panel_rgba":"rgba(247, 243, 234, 0.98)","tile_hover":"#e2dac8","burn":"#933f18"}}`), 0o600)
+	os.WriteFile(pal, []byte(`{"theme":"paper","light":true,"colors":{"panel_rgba":"rgba(247, 243, 234, 0.98)","tile_hover":"#e2dac8","burn":"#933f18","scrim_subtle":"rgba(27, 24, 20, 0.14)","scrim_strong":"rgba(27, 24, 20, 0.28)"},"drawer":{"scale":"comfort","scale_factor":1.15,"auto_width":false,"scrim":"subtle","panel_alpha":0.96}}`), 0o600)
 	th := LoadThemeWithPalette(drawers, user, pal)
-	if !th.Light || th.Vars["--panel"] != "rgba(247, 243, 234, 0.98)" || th.Vars["--tile-hover"] != "#e2dac8" || th.Vars["--burn"] != "#933f18" {
+	if !th.Light || th.Vars["--panel"] != "rgba(247, 243, 234, 0.98)" || th.Vars["--tile-hover"] != "#e2dac8" || th.Vars["--burn"] != "#933f18" || th.Vars["--scrim-strong"] != "rgba(27, 24, 20, 0.28)" {
 		t.Fatalf("palette theme: %+v", th)
+	}
+	if th.Drawer == nil || th.Drawer.Scale != "comfort" || th.Drawer.ScaleFactor != 1.15 || th.Drawer.AutoWidth || th.Drawer.Scrim != "subtle" || th.Drawer.PanelAlpha != 0.96 {
+		t.Fatalf("drawer config: %+v", th.Drawer)
+	}
+	os.WriteFile(pal, []byte(`{"theme":"nord","drawer":{}}`), 0o600)
+	def := LoadDrawer(pal)
+	if def == nil || def.Scale != "default" || def.ScaleFactor != 1.0 || !def.AutoWidth || def.Scrim != "strong" || def.PanelAlpha != 1.0 {
+		t.Fatalf("drawer defaults: %+v", def)
 	}
 }
 

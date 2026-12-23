@@ -20,8 +20,20 @@ type Theme struct {
 	Vars map[string]string `json:"vars,omitempty"`
 	// Light is true for light themes (such as Paper) so shadows soften.
 	Light bool `json:"light,omitempty"`
+	// Drawer carries suite-wide scale, auto-width, scrim, and opacity settings
+	// from bar-anchor's config.toml via theme.json.
+	Drawer *DrawerConfig `json:"drawer,omitempty"`
 	// CSS is the user's own stylesheet, applied last.
 	CSS string `json:"css,omitempty"`
+}
+
+// DrawerConfig mirrors the suite-wide drawer settings embedded in theme.json.
+type DrawerConfig struct {
+	Scale       string  `json:"scale,omitempty"`
+	ScaleFactor float64 `json:"scale_factor,omitempty"`
+	AutoWidth   bool    `json:"auto_width"`
+	Scrim       string  `json:"scrim,omitempty"`
+	PanelAlpha  float64 `json:"panel_alpha,omitempty"`
 }
 
 var (
@@ -90,10 +102,19 @@ func LamproomThemePath(home string) string {
 	return filepath.Join(dir, "lamproom", "theme.json")
 }
 
+type rawDrawerConfig struct {
+	Scale       string   `json:"scale"`
+	ScaleFactor *float64 `json:"scale_factor"`
+	AutoWidth   *bool    `json:"auto_width"`
+	Scrim       string   `json:"scrim"`
+	PanelAlpha  *float64 `json:"panel_alpha"`
+}
+
 type lamproomThemeDoc struct {
 	Theme  string            `json:"theme"`
 	Light  bool              `json:"light"`
 	Colors map[string]string `json:"colors"`
+	Drawer *rawDrawerConfig  `json:"drawer"`
 }
 
 // LoadPalette reads CSS custom property overrides from a Lamproom theme.json.
@@ -127,9 +148,11 @@ func LoadPalette(path string) (vars map[string]string, light bool) {
 		"burn":       "--burn",
 		"stop":       "--stop",
 		"frost":      "--frost",
-		"violet":     "--violet",
-		"idle":       "--idle",
-		"hint":       "--hint",
+		"violet":       "--violet",
+		"idle":         "--idle",
+		"hint":         "--hint",
+		"scrim_subtle": "--scrim-subtle",
+		"scrim_strong": "--scrim-strong",
 	}
 	out := make(map[string]string, len(keys))
 	for src, dst := range keys {
@@ -148,6 +171,45 @@ func LoadPalette(path string) (vars map[string]string, light bool) {
 	return out, doc.Light
 }
 
+// LoadDrawer reads suite-wide drawer config from a Lamproom theme.json.
+// Returns nil when the file is missing, invalid, or omits the drawer block.
+func LoadDrawer(path string) *DrawerConfig {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var doc lamproomThemeDoc
+	if err := json.Unmarshal(b, &doc); err != nil || doc.Drawer == nil {
+		return nil
+	}
+	raw := doc.Drawer
+	cfg := &DrawerConfig{
+		Scale:       strings.TrimSpace(raw.Scale),
+		ScaleFactor: 1.0,
+		AutoWidth:   true,
+		Scrim:       strings.TrimSpace(raw.Scrim),
+		PanelAlpha:  1.0,
+	}
+	if cfg.Scale == "" {
+		cfg.Scale = "default"
+	}
+	if raw.ScaleFactor != nil && *raw.ScaleFactor >= 0.8 && *raw.ScaleFactor <= 1.6 {
+		cfg.ScaleFactor = *raw.ScaleFactor
+	}
+	if raw.AutoWidth != nil {
+		cfg.AutoWidth = *raw.AutoWidth
+	}
+	switch cfg.Scrim {
+	case "off", "subtle", "strong":
+	default:
+		cfg.Scrim = "strong"
+	}
+	if raw.PanelAlpha != nil && *raw.PanelAlpha >= 0.5 && *raw.PanelAlpha <= 1.0 {
+		cfg.PanelAlpha = *raw.PanelAlpha
+	}
+	return cfg
+}
+
 // LoadTheme builds the panel's theme: the drawers' font from drawersCSS,
 // active palette tokens from Lamproom's theme.json, and the user's own
 // userCSS on top.
@@ -164,6 +226,7 @@ func LoadThemeWithPalette(drawersCSS, userCSS, paletteJSON string) Theme {
 	}
 	if paletteJSON != "" {
 		t.Vars, t.Light = LoadPalette(paletteJSON)
+		t.Drawer = LoadDrawer(paletteJSON)
 	}
 	if b, err := os.ReadFile(userCSS); err == nil {
 		t.CSS = string(b)
