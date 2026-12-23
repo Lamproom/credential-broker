@@ -277,7 +277,8 @@ git push origin "$TAG"
 
 (
   cd "$ARTIFACTS"
-  gh release create "$TAG" --repo "$REPO_SLUG" --verify-tag --notes-from-tag --title "$TAG" *
+  notes="$(git -C "$REPO_ROOT" tag -l --format='%(contents)' "$TAG")"
+  gh release create "$TAG" --repo "$REPO_SLUG" --verify-tag --notes "$notes" --title "$TAG" *
 )
 
 # 9) Update lamproom-pkgbuilds and install locally.
