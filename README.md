@@ -554,6 +554,7 @@ keep_missed = "24h"
 
 [lock]
 on_screen_lock = "keep"      # keep | revoke: drop every grant when hyprlock starts
+lockers = ["hyprlock", "swaylock", "gtklock", "waylock", "i3lock", "slock"]  # the lockers watched for
 night_after = "01:00"        # the lamp goes amber if anything is live after this
 night_until = "06:00"
 
@@ -583,6 +584,8 @@ for = "1h"
 key = "o"
 alarm = true                 # the lamp goes red while it's live
 ```
+
+An older `board.toml` may still have a `[theme]` table (`from`, `waybar_css`): it still loads, and is ignored.
 
 A bundle counts only private secrets, since public ones never need a grant.
 
