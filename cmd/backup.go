@@ -139,7 +139,7 @@ func backupPassphrase(c *cobra.Command, generate bool) (string, error) {
 
 func newRestoreCmd() *cobra.Command {
 	var identities []string
-	var allowPlain, force bool
+	var allowPlain, force, skipDamaged bool
 	c := &cobra.Command{
 		Use:   "restore FILE",
 		Short: "Rebuild the vault from a backup",
@@ -173,6 +173,9 @@ func newRestoreCmd() *cobra.Command {
 			if force {
 				ask += " --force"
 			}
+			if skipDamaged {
+				ask += " --skip-damaged"
+			}
 			if err := hardenSelf(); err != nil {
 				return err
 			}
@@ -186,6 +189,7 @@ func newRestoreCmd() *cobra.Command {
 				IdentityFiles: identities,
 				AllowPlain:    allowPlain,
 				Force:         force,
+				SkipDamaged:   skipDamaged,
 				UI:            vault.TerminalUI(c.ErrOrStderr()),
 			})
 			if res == nil {
@@ -216,6 +220,9 @@ func newRestoreCmd() *cobra.Command {
 				fmt.Fprintf(out, " by broker %s", m.Version)
 			}
 			fmt.Fprintln(out, ")")
+			if len(res.Skipped) > 0 {
+				fmt.Fprintf(out, "left out %s: they did not decrypt\n", strings.Join(res.Skipped, ", "))
+			}
 			printUnlocks(out, res.Vault)
 			switch {
 			case res.Log == p.LogFile():
@@ -231,6 +238,7 @@ func newRestoreCmd() *cobra.Command {
 	c.Flags().StringArrayVar(&identities, "identity", nil, "wrap the private tier to this identity instead of the backup's (repeatable)")
 	c.Flags().BoolVar(&allowPlain, "insecure-plain-identity", false, "allow plain AGE-SECRET-KEY identities (tests only: they protect nothing)")
 	c.Flags().BoolVar(&force, "force", false, "replace an existing vault")
+	c.Flags().BoolVar(&skipDamaged, "skip-damaged", false, "restore the secrets that decrypt and leave out the ones that do not")
 	return c
 }
 

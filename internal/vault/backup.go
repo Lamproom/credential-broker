@@ -84,6 +84,16 @@ func (v *Vault) Backup(w io.Writer, passphrase string, private age.Identity, opt
 	if err != nil {
 		return nil, err
 	}
+	// Restore decrypts every secret, so a backup holding one that does not
+	// decrypt would fail only when it is needed. Refuse it now instead.
+	pub, err := v.PublicIdentity()
+	if err != nil {
+		return nil, err
+	}
+	if bad := v.damaged(secrets, pub, priv); len(bad) > 0 {
+		return nil, fmt.Errorf("%s: set %s again or remove %s with broker rm, then back up",
+			damagedList(bad), them(bad), them(bad))
+	}
 	r, err := age.NewScryptRecipient(passphrase)
 	if err != nil {
 		return nil, err
@@ -141,6 +151,40 @@ func (v *Vault) Backup(w io.Writer, passphrase string, private age.Identity, opt
 		return nil, err
 	}
 	return secrets, nil
+}
+
+// damaged returns the names of secrets whose value does not decrypt, in
+// List's order.
+func (v *Vault) damaged(secrets []Secret, pub, priv age.Identity) []string {
+	var bad []string
+	for _, s := range secrets {
+		id := priv
+		if s.Tier == Public {
+			id = pub
+		}
+		value, err := decryptFile(v.valuePath(s.Name, s.Tier), id)
+		if err != nil {
+			bad = append(bad, s.Name)
+			continue
+		}
+		clear(value)
+	}
+	return bad
+}
+
+// damagedList says which secrets do not decrypt.
+func damagedList(names []string) string {
+	if len(names) == 1 {
+		return "secret " + names[0] + " does not decrypt"
+	}
+	return "secrets " + strings.Join(names, ", ") + " do not decrypt"
+}
+
+func them(names []string) string {
+	if len(names) == 1 {
+		return "it"
+	}
+	return "them"
 }
 
 // tarWriter writes backup entries, keeping the first error.
@@ -204,6 +248,9 @@ type RestoreOptions struct {
 	AllowPlain bool
 	// Force replaces an existing vault.
 	Force bool
+	// SkipDamaged restores the secrets that decrypt and leaves out the ones
+	// that do not, instead of refusing the whole backup.
+	SkipDamaged bool
 	// UI handles plugin prompts.
 	UI *plugin.ClientUI
 }
@@ -218,6 +265,8 @@ type Restored struct {
 	// local log is never rewritten: the backup's becomes the log only when
 	// there is no local one, and otherwise is kept beside it.
 	Log string
+	// Skipped names the secrets SkipDamaged left out.
+	Skipped []string
 }
 
 // Restore rebuilds the vault at p from the backup in r. Everything is
@@ -323,16 +372,21 @@ func Restore(p paths.Paths, r io.Reader, passphrase func() (string, error), opts
 	if err != nil {
 		return nil, err
 	}
-	for _, s := range secrets {
-		var tid age.Identity = priv
-		if s.Tier == Public {
-			tid = pub
-		}
-		value, err := decryptFile(sv.valuePath(s.Name, s.Tier), tid)
+	skipped := sv.damaged(secrets, pub, priv)
+	if len(skipped) > 0 && !opts.SkipDamaged {
+		return nil, fmt.Errorf("backup %s; --skip-damaged restores the rest", damagedList(skipped))
+	}
+	for _, name := range skipped {
+		s, err := sv.Get(name)
 		if err != nil {
-			return nil, fmt.Errorf("backup secret %s does not decrypt: %w", s.Name, err)
+			return nil, err
 		}
-		clear(value)
+		if err := os.Remove(sv.valuePath(s.Name, s.Tier)); err != nil {
+			return nil, err
+		}
+		if err := os.Remove(sv.metaPath(s.Name, s.Tier)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 	}
 
 	if unlocks != nil {
@@ -358,6 +412,7 @@ func Restore(p paths.Paths, r io.Reader, passphrase func() (string, error), opts
 		Vault:    &Vault{paths: p, cfg: &cfg},
 		Manifest: u.manifest,
 		Replaced: existing != "",
+		Skipped:  skipped,
 	}
 	if u.log != "" {
 		if res.Log, err = u.placeLog(p.LogFile()); err != nil {

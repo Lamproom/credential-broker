@@ -431,7 +431,9 @@ broker backup -o ~/broker.backup --generate-passphrase
 
 `--generate-passphrase` prints 7 diceware words (about 90 bits) on stderr; write them down somewhere offline. Without it you type your own. The file is safe to keep anywhere (git, a NAS, R2), but its only protection is that passphrase and offline guessing has no rate limit.
 
-`restore` rebuilds the vault and wraps it to your YubiKey again, either the identities stored in the backup (same YubiKey, new machine) or new ones with `--identity`. It refuses to replace an existing vault without `--force`, and it never leaves you with half a vault.
+`backup` decrypts every secret first and refuses if any won't, naming them, so a damaged file can't hide in a backup until the day you need it.
+
+`restore` rebuilds the vault and wraps it to your YubiKey again, either the identities stored in the backup (same YubiKey, new machine) or new ones with `--identity`. It refuses to replace an existing vault without `--force`, and it never leaves you with half a vault. A backup holding a secret that won't decrypt is refused, with every such secret named; `--skip-damaged` restores the rest without them.
 
 ```sh
 broker restore ~/broker.backup
@@ -667,7 +669,7 @@ broker phone fcm KEY GOOGLE_SERVICES     # Set up the Android app's notification
 broker phone ls                           # List enrolled phones
 broker phone rm NAME                      # Remove a phone's unlock (one touch)
 broker restore FILE [--identity FILE...]  # Rebuild the vault from a backup
-               [--insecure-plain-identity] [--force]
+               [--insecure-plain-identity] [--force] [--skip-damaged]
 broker revoke NAME... | --all             # Drop grants before they expire
 broker rm NAME                            # Delete a secret
 broker set NAME [--public|--private]      # Store a secret from a hidden prompt or stdin

@@ -418,7 +418,7 @@ Human-facing (rare):
   files like `~/.zshenv`, store them, print which lines can now be deleted.
   Never prints values (see below).
 - `broker backup -o FILE [--generate-passphrase] [--include-log]` /
-  `broker restore FILE [--identity FILE...] [--force]` (see below)
+  `broker restore FILE [--identity FILE...] [--force] [--skip-damaged]` (see below)
 - `broker log [--since DUR] [--name NAME] [--json]`
 - `broker forget-copy DEST [NAME...]`: stop listing the copy at DEST of
   each NAME, or of every secret copied there (see

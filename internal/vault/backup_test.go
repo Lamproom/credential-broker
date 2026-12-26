@@ -502,3 +502,64 @@ func TestSwapRollsBack(t *testing.T) {
 		t.Fatalf("config is %q", got)
 	}
 }
+
+// damage flips the last byte of name's value file, as a bad disk would.
+func damage(t *testing.T, v *Vault, name string, tier Tier) {
+	t.Helper()
+	file := v.valuePath(name, tier)
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[len(data)-1] ^= 1
+	if err := os.WriteFile(file, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Issue #4: backup copied value files without decrypting them, so it
+// succeeded with a damaged one and the backup failed only at restore.
+func TestBackupRefusesDamaged(t *testing.T) {
+	v, _ := seeded(t)
+	damage(t, v, "TOKEN", Private)
+	damage(t, v, "USER", Public)
+	priv, err := v.UnlockPrivate(testUI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	_, err = v.Backup(&b, testPassphrase, priv, BackupOptions{})
+	if err == nil || !strings.Contains(err.Error(), "secrets TOKEN, USER do not decrypt") {
+		t.Fatalf("got %v", err)
+	}
+	if b.Len() != 0 {
+		t.Errorf("wrote %d bytes", b.Len())
+	}
+}
+
+// Issue #4: restore stopped at the first damaged secret, so the others
+// came back only by hand.
+func TestRestoreSkipDamaged(t *testing.T) {
+	v, _ := seeded(t)
+	data := rewrite(t, backup(t, v, BackupOptions{}), func(name string, body []byte) (string, []byte) {
+		if name == "data/secrets/private/TOKEN.age" {
+			body = bytes.Clone(body)
+			body[len(body)-1] ^= 1
+		}
+		return name, body
+	})
+	p := testPaths(t)
+	if _, err := restore(p, data, RestoreOptions{}); err == nil || !strings.Contains(err.Error(), "--skip-damaged") {
+		t.Fatalf("got %v", err)
+	}
+	res, err := restore(p, data, RestoreOptions{SkipDamaged: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Skipped) != 1 || res.Skipped[0] != "TOKEN" {
+		t.Errorf("skipped %v", res.Skipped)
+	}
+	if got := values(t, res.Vault); len(got) != 1 || got["USER/public/"] != "nate" {
+		t.Errorf("restored %v", got)
+	}
+}
