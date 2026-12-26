@@ -45,9 +45,10 @@ const unlockAttempts = 3
 // maxReason is how much of an agent's reason is shown, in characters.
 const maxReason = 1000
 
-
 // approverEnv is the environment the approver gets: enough to find the
 // vault, the desktop, and age plugins, and nothing else of the agent's.
+// GDK_BACKEND stays out, so an agent cannot move the window (and a typed
+// passphrase) off Wayland onto XWayland; the window picks its own.
 var approverEnv = []string{
 	"HOME", "PATH", "LANG", "LC_ALL", "USER", "TMPDIR",
 	// Windows: a process without SystemRoot cannot start Winsock, and
@@ -55,7 +56,7 @@ var approverEnv = []string{
 	"SYSTEMROOT", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP",
 	"PATHEXT", "COMSPEC", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "PROGRAMDATA",
 	"BROKER_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
-	"WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "GDK_BACKEND",
+	"WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
 }
 
 // requestFile is what request hands the approver on stdin.
