@@ -26,11 +26,14 @@ type Input struct {
 	// exec refuses because the secret changed since.
 	Grants []GrantIn
 	// Log is the audit log, oldest first.
-	Log       []audit.Entry
-	Asks      []Ask
-	Dismissed Dismissed
-	Locked    *Locked
-	Config    *Config
+	Log []audit.Entry
+	// OlderLastUsed holds the last successful exec time per secret for
+	// entries pruned before Log.
+	OlderLastUsed map[string]time.Time
+	Asks          []Ask
+	Dismissed     Dismissed
+	Locked        *Locked
+	Config        *Config
 	// Alive reports whether a broker pid is still running, for runs the
 	// log has no exit for yet. Nil treats them all as finished.
 	Alive func(pid int) bool
@@ -252,7 +255,7 @@ func Build(in Input) Snapshot {
 			names = append(names, sec.Name)
 		}
 	}
-	s.Grants = grantRows(in, names)
+	s.Grants = grantRows(in, names, false)
 	s.Asks = askRows(in)
 	s.Missed = missedRows(in)
 	s.Register, s.Today = register(in)
@@ -305,7 +308,51 @@ func liveIn(rows []GrantRow, name string) bool {
 	return false
 }
 
-func grantRows(in Input, vaultNames []string) []GrantRow {
+// BuildLamp works out only the bar lamp, skipping register, vault view,
+// and non-alarm bundles. Its result matches Build(in).Lamp.
+func BuildLamp(in Input) Lamp {
+	cfg := in.Config
+	if cfg == nil {
+		cfg = &Config{}
+		cfg.Defaults()
+		in.Config = cfg
+	}
+	s := Snapshot{Now: in.Now, Host: in.Host, Zone: in.Zone, Device: in.Device}
+	s.Grants = grantRows(in, nil, true)
+	s.Asks = askRows(in)
+	s.Missed = missedRows(in)
+	hasLive := false
+	for _, g := range s.Grants {
+		if !g.Changed {
+			hasLive = true
+			break
+		}
+	}
+	if hasLive {
+		var names []string
+		for _, b := range cfg.Bundle {
+			if !b.Alarm {
+				continue
+			}
+			if names == nil {
+				names = make([]string, 0, len(in.Secrets))
+				for _, sec := range in.Secrets {
+					if sec.Tier == vault.Private {
+						names = append(names, sec.Name)
+					}
+				}
+			}
+			members := b.Members(names)
+			if len(members) == 0 {
+				continue
+			}
+			s.Bundles = append(s.Bundles, BundleRow{Name: b.Name, Names: members, Alarm: true})
+		}
+	}
+	return lamp(in, s)
+}
+
+func grantRows(in Input, vaultNames []string, lampOnly bool) []GrantRow {
 	type group struct {
 		src   int
 		names []string
@@ -350,14 +397,16 @@ func grantRows(in Input, vaultNames []string) []GrantRow {
 		if gr.src >= 0 {
 			e := in.Log[gr.src]
 			r.Granted = e.TS
-			r.Who = Who(e.Ancestry, e.Action)
-			r.Cwd = Short(e.Cwd, in.Home)
-			r.Reason = e.Reason
-			r.Via = e.Via
+			if !lampOnly {
+				r.Who = Who(e.Ancestry, e.Action)
+				r.Cwd = Short(e.Cwd, in.Home)
+				r.Reason = e.Reason
+				r.Via = e.Via
+				r.ID = e.TS.Format(time.RFC3339Nano)
+			}
 			if ttl, err := time.ParseDuration(e.For); err == nil {
 				r.Total = int64(ttl / time.Second)
 			}
-			r.ID = e.TS.Format(time.RFC3339Nano)
 		} else {
 			r.Granted = in.Now
 			r.Total = int64(r.Expires.Sub(in.Now) / time.Second)
@@ -365,32 +414,60 @@ func grantRows(in Input, vaultNames []string) []GrantRow {
 		if r.Total <= 0 {
 			r.Total = 1
 		}
-		r.Spark = make([]int, 12)
-		span := in.Now.Sub(r.Granted)
-		for _, e := range in.Log {
-			if e.Action != audit.Exec || !e.OK || e.TS.Before(r.Granted) {
-				continue
-			}
-			hit := false
-			for _, n := range r.Names {
-				if covers(e, n) {
-					hit = true
+		start := 0
+		if gr.src >= 0 {
+			start = gr.src + 1
+		}
+		if lampOnly {
+			for i := len(in.Log) - 1; i >= start; i-- {
+				e := in.Log[i]
+				if e.TS.Before(r.Granted) {
+					break
+				}
+				if e.Action != audit.Exec || !e.OK {
+					continue
+				}
+				hit := false
+				for _, n := range r.Names {
+					if covers(e, n) {
+						hit = true
+						break
+					}
+				}
+				if hit {
+					t := e.TS
+					r.LastUsed = &t
 					break
 				}
 			}
-			if !hit {
-				continue
+		} else {
+			r.Spark = make([]int, 12)
+			span := in.Now.Sub(r.Granted)
+			for _, e := range in.Log[start:] {
+				if e.Action != audit.Exec || !e.OK || e.TS.Before(r.Granted) {
+					continue
+				}
+				hit := false
+				for _, n := range r.Names {
+					if covers(e, n) {
+						hit = true
+						break
+					}
+				}
+				if !hit {
+					continue
+				}
+				r.Runs++
+				t := e.TS
+				r.LastUsed = &t
+				if span > 0 {
+					b := int(float64(e.TS.Sub(r.Granted)) / float64(span) * 12)
+					r.Spark[min(max(b, 0), 11)]++
+				}
 			}
-			r.Runs++
-			t := e.TS
-			r.LastUsed = &t
-			if span > 0 {
-				b := int(float64(e.TS.Sub(r.Granted)) / float64(span) * 12)
-				r.Spark[min(max(b, 0), 11)]++
+			if cfgBundle := bundleOf(in.Config, vaultNames, r.Names); cfgBundle != "" {
+				r.Bundle = cfgBundle
 			}
-		}
-		if cfgBundle := bundleOf(in.Config, vaultNames, r.Names); cfgBundle != "" {
-			r.Bundle = cfgBundle
 		}
 		rows = append(rows, r)
 	}
@@ -446,13 +523,16 @@ func missedRows(in Input) []MissedRow {
 	}
 	byNames := map[string]*miss{}
 	var keys []string
-	for i, e := range in.Log {
-		if e.Action != audit.Request || e.Error != "request_timeout" || e.TS.Before(cutoff) || len(e.Names) == 0 {
+	for i := len(in.Log) - 1; i >= 0; i-- {
+		e := in.Log[i]
+		if e.TS.Before(cutoff) {
+			break
+		}
+		if e.Action != audit.Request || e.Error != "request_timeout" || len(e.Names) == 0 {
 			continue
 		}
 		k := strings.Join(e.Names, ",")
 		if m, ok := byNames[k]; ok {
-			m.idx = i
 			m.retries++
 			continue
 		}
@@ -504,16 +584,19 @@ func register(in Input) (Register, Today) {
 	since := in.Now.Add(-24 * time.Hour)
 	midnight := time.Date(in.Now.Year(), in.Now.Month(), in.Now.Day(), 0, 0, 0, 0, in.Now.Location())
 
-	// Each exec's exit, by index.
-	exitOf := map[int]audit.Entry{}
+	// Each in-window exec's exit, by index into in.Log.
+	exitOf := map[int]int{}
 	open := map[int]int{}
 	for i, e := range in.Log {
+		if e.TS.Before(since) {
+			continue
+		}
 		switch {
 		case e.Action == audit.Exec && e.OK:
 			open[e.PID] = i
 		case e.Action == audit.Exit:
 			if j, ok := open[e.PID]; ok {
-				exitOf[j] = e
+				exitOf[j] = i
 				delete(open, e.PID)
 			}
 		}
@@ -546,7 +629,8 @@ func register(in Input) (Register, Today) {
 			ep.End = e.TS
 			if e.OK {
 				ep.Runs++
-				if x, ok := exitOf[i]; ok {
+				if xi, ok := exitOf[i]; ok {
+					x := in.Log[xi]
 					if x.Status != nil && *x.Status != 0 {
 						ep.Failed++
 						ep.Why = fmt.Sprintf("%s exit %d", e.Cmd, *x.Status)
@@ -620,7 +704,7 @@ func vaultView(in Input) VaultView {
 	from := now.Add(-window)
 	type use struct {
 		runs      int
-		last      *time.Time
+		last      time.Time
 		spark     []int
 		approvals int
 		days      map[string]bool
@@ -634,13 +718,20 @@ func vaultView(in Input) VaultView {
 		}
 		return u
 	}
+	for n, t := range in.OlderLastUsed {
+		u := get(n)
+		if t.After(u.last) {
+			u.last = t
+		}
+	}
 	for _, e := range in.Log {
 		switch {
 		case e.Action == audit.Exec && e.OK:
 			for _, n := range e.Names {
 				u := get(n)
-				t := e.TS
-				u.last = &t
+				if e.TS.After(u.last) {
+					u.last = e.TS
+				}
 				if e.TS.After(from) {
 					u.runs++
 					b := int(float64(e.TS.Sub(from)) / float64(window) * 15)
@@ -674,7 +765,12 @@ func vaultView(in Input) VaultView {
 	v := VaultView{Total: len(in.Secrets)}
 	for _, sec := range in.Secrets {
 		u := get(sec.Name)
-		row := VaultRow{Name: sec.Name, Tier: string(sec.Tier), Description: sec.Description, Runs: u.runs, LastUsed: u.last, Spark: u.spark}
+		var lastPtr *time.Time
+		if !u.last.IsZero() {
+			t := u.last
+			lastPtr = &t
+		}
+		row := VaultRow{Name: sec.Name, Tier: string(sec.Tier), Description: sec.Description, Runs: u.runs, LastUsed: lastPtr, Spark: u.spark}
 		if sec.Tier == vault.Public {
 			v.Public++
 		} else {
@@ -688,8 +784,8 @@ func vaultView(in Input) VaultView {
 		// Uses within an hour of storing it were the import checking it
 		// worked, not an agent needing it.
 		var lastReal *time.Time
-		if u.last != nil && u.last.Sub(sec.Created) > time.Hour {
-			lastReal = u.last
+		if lastPtr != nil && lastPtr.Sub(sec.Created) > time.Hour {
+			lastReal = lastPtr
 		}
 		switch {
 		case lastReal == nil && now.Sub(sec.Created) > stale:

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"os/signal"
+	"runtime"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -22,6 +23,7 @@ func newGrantdCmd() *cobra.Command {
 		Hidden: true,
 		Args:   usageArgs(cobra.NoArgs),
 		RunE: func(c *cobra.Command, _ []string) error {
+			runtime.GOMAXPROCS(1)
 			// It holds granted values: nothing else may read its memory.
 			if err := harden(); err != nil {
 				return err

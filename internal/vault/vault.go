@@ -83,6 +83,12 @@ type Vault struct {
 	cfg   *config.Config
 }
 
+// New wraps an already loaded config as a Vault. Callers that mutate cfg must
+// save it.
+func New(p paths.Paths, cfg *config.Config) *Vault {
+	return &Vault{paths: p, cfg: cfg}
+}
+
 // Open loads the vault at p, or returns NoVault if init has not run.
 func Open(p paths.Paths) (*Vault, error) {
 	cfg, err := config.Load(p.ConfigFile())
@@ -356,6 +362,47 @@ func (v *Vault) Decrypt(name string, private age.Identity) ([]byte, error) {
 	return decryptFile(v.valuePath(name, s.Tier), id)
 }
 
+// PrivateNames returns the sorted names of private secrets without reading
+// their metadata files.
+func (v *Vault) PrivateNames() ([]string, error) {
+	entries, err := os.ReadDir(v.paths.TierDir(string(Private)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		name, ok := strings.CutSuffix(e.Name(), ".age")
+		if !ok || !e.Type().IsRegular() || ValidateName(name) != nil {
+			continue
+		}
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// valueFile locates name's encrypted value file without reading its metadata.
+func (v *Vault) valueFile(name string) (string, error) {
+	if err := ValidateName(name); err != nil {
+		return "", err
+	}
+	tiers, err := v.locate(name)
+	if err != nil {
+		return "", err
+	}
+	switch len(tiers) {
+	case 0:
+		return "", &agenterr.Error{Code: agenterr.UnknownSecret, Names: []string{name}}
+	case 1:
+		return v.valuePath(name, tiers[0]), nil
+	default:
+		return "", inBothTiers(name)
+	}
+}
+
 // Version names the value name holds now without revealing it: a hash of
 // its encrypted file. Any change to the value (set, import, restore, an
 // edit with the age CLI) changes it, since age encrypts afresh each time,
@@ -363,16 +410,45 @@ func (v *Vault) Decrypt(name string, private age.Identity) ([]byte, error) {
 // it holds an old value. Read it before Decrypt: a change in between then
 // makes the grant look older than it is, never newer.
 func (v *Vault) Version(name string) (string, error) {
-	s, err := v.Get(name)
+	p, err := v.valueFile(name)
 	if err != nil {
 		return "", err
 	}
-	ct, err := os.ReadFile(v.valuePath(name, s.Tier))
+	ct, err := os.ReadFile(p)
 	if err != nil {
 		return "", err
 	}
+	return hashVersion(ct), nil
+}
+
+// VersionFile returns the path of name's encrypted file without reading its
+// metadata file.
+func (v *Vault) VersionFile(name string) (string, error) {
+	return v.valueFile(name)
+}
+
+// HashVersionFile returns the Version hash and FileInfo of the encrypted
+// file at path from a single open descriptor.
+func HashVersionFile(path string) (string, os.FileInfo, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", nil, err
+	}
+	var buf bytes.Buffer
+	if _, err := buf.ReadFrom(f); err != nil {
+		return "", nil, err
+	}
+	return hashVersion(buf.Bytes()), fi, nil
+}
+
+func hashVersion(ct []byte) string {
 	sum := sha256.Sum256(ct)
-	return hex.EncodeToString(sum[:16]), nil
+	return hex.EncodeToString(sum[:16])
 }
 
 // SetOptions configures Set.

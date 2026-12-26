@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/Lamproom/credential-broker/internal/agenterr"
 	"github.com/Lamproom/credential-broker/internal/audit"
 	"github.com/Lamproom/credential-broker/internal/board"
+	"github.com/Lamproom/credential-broker/internal/config"
 	"github.com/Lamproom/credential-broker/internal/paths"
 	"github.com/Lamproom/credential-broker/internal/vault"
 )
@@ -40,6 +42,7 @@ func newBarCmd() *cobra.Command {
 		GroupID: groupHuman,
 		Args:    usageArgs(cobra.NoArgs),
 		RunE: func(c *cobra.Command, _ []string) error {
+			runtime.GOMAXPROCS(1)
 			p, err := paths.Resolve()
 			if err != nil {
 				return err
@@ -54,7 +57,7 @@ func newBarCmd() *cobra.Command {
 			// must not turn revoking on lock off.
 			var lock *board.LockConfig
 			for {
-				line, cfg, err := barLine(p)
+				line, lamp, cfg, err := barLine(p)
 				if err != nil {
 					line = board.BarOutput{Text: "\U000F0766", Class: "error", Alt: "error", Tooltip: "Signal Box\n" + err.Error()}
 				}
@@ -71,14 +74,18 @@ func newBarCmd() *cobra.Command {
 				if cfg != nil {
 					lock = &cfg.Lock
 				}
-				if lock != nil && lock.OnScreenLock == "revoke" {
-					locked := screenLocked(lock.Lockers)
-					// A revoke that failed is tried again every second
-					// until the screen unlocks.
-					if locked && !wasLocked {
-						locked = lockRevoke(p) == nil
+				if err == nil && lock != nil && lock.OnScreenLock == "revoke" {
+					if lamp.Count > 0 {
+						locked := screenLocked(lock.Lockers)
+						// A revoke that failed is tried again every second
+						// until the screen unlocks.
+						if locked && !wasLocked {
+							locked = lockRevoke(p) == nil
+						}
+						wasLocked = locked
+					} else {
+						wasLocked = false
 					}
-					wasLocked = locked
 				}
 				time.Sleep(time.Second)
 			}
@@ -89,55 +96,598 @@ func newBarCmd() *cobra.Command {
 }
 
 // barLine works out the lamp's line for waybar.
-func barLine(p paths.Paths) (board.BarOutput, *board.Config, error) {
-	snap, cfg, err := boardSnapshot(p)
+func barLine(p paths.Paths) (board.BarOutput, board.Lamp, *board.Config, error) {
+	lamp, cfg, err := barLamp(p)
 	if err != nil {
-		return board.BarOutput{}, cfg, err
+		return board.BarOutput{}, board.Lamp{}, cfg, err
 	}
-	return board.Bar(snap.Lamp, cfg), cfg, nil
+	return board.Bar(lamp, cfg), lamp, cfg, nil
 }
 
-// logCache keeps the parsed audit log between snapshots of the long
-// running bar and panel, and reads it again only when the file changed.
+// boardCfgCache caches board.toml by path, file identity, size, and mtime.
+var boardCfgCache struct {
+	sync.Mutex
+	file   string
+	exists bool
+	fi     os.FileInfo
+	size   int64
+	mod    time.Time
+	cfg    *board.Config
+}
+
+func cachedBoardConfig(file string) (*board.Config, error) {
+	fi, err := os.Stat(file)
+	if errors.Is(err, os.ErrNotExist) {
+		boardCfgCache.Lock()
+		if boardCfgCache.file == file && !boardCfgCache.exists && boardCfgCache.cfg != nil {
+			cfg := boardCfgCache.cfg
+			boardCfgCache.Unlock()
+			return cfg, nil
+		}
+		boardCfgCache.Unlock()
+		cfg, err := board.LoadConfig(file)
+		if err != nil {
+			return nil, err
+		}
+		boardCfgCache.Lock()
+		boardCfgCache.file, boardCfgCache.exists, boardCfgCache.fi, boardCfgCache.size, boardCfgCache.mod, boardCfgCache.cfg = file, false, nil, 0, time.Time{}, cfg
+		boardCfgCache.Unlock()
+		return cfg, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	boardCfgCache.Lock()
+	if boardCfgCache.file == file && boardCfgCache.exists && boardCfgCache.fi != nil && os.SameFile(boardCfgCache.fi, fi) && fi.Size() == boardCfgCache.size && fi.ModTime().Equal(boardCfgCache.mod) && boardCfgCache.cfg != nil {
+		cfg := boardCfgCache.cfg
+		boardCfgCache.Unlock()
+		return cfg, nil
+	}
+	boardCfgCache.Unlock()
+	cfg, err := board.LoadConfig(file)
+	if err != nil {
+		return nil, err
+	}
+	boardCfgCache.Lock()
+	boardCfgCache.file, boardCfgCache.exists, boardCfgCache.fi, boardCfgCache.size, boardCfgCache.mod, boardCfgCache.cfg = file, true, fi, fi.Size(), fi.ModTime(), cfg
+	boardCfgCache.Unlock()
+	return cfg, nil
+}
+
+// vaultCfgCache caches config.json by path, file identity, size, and mtime.
+var vaultCfgCache struct {
+	sync.Mutex
+	file string
+	fi   os.FileInfo
+	size int64
+	mod  time.Time
+	cfg  *config.Config
+}
+
+func cachedVault(p paths.Paths) (*vault.Vault, error) {
+	file := p.ConfigFile()
+	fi, err := os.Stat(file)
+	if err == nil {
+		vaultCfgCache.Lock()
+		if vaultCfgCache.file == file && vaultCfgCache.fi != nil && os.SameFile(vaultCfgCache.fi, fi) && fi.Size() == vaultCfgCache.size && fi.ModTime().Equal(vaultCfgCache.mod) && vaultCfgCache.cfg != nil {
+			cfg := vaultCfgCache.cfg
+			vaultCfgCache.Unlock()
+			return vault.New(p, cfg), nil
+		}
+		vaultCfgCache.Unlock()
+	}
+	v, err := vault.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	if fi != nil {
+		vaultCfgCache.Lock()
+		vaultCfgCache.file, vaultCfgCache.fi, vaultCfgCache.size, vaultCfgCache.mod, vaultCfgCache.cfg = file, fi, fi.Size(), fi.ModTime(), v.Config()
+		vaultCfgCache.Unlock()
+	}
+	return v, nil
+}
+
+// versionCache caches vault.Version results by file identity, size, and mtime.
+type cachedVer struct {
+	fi  os.FileInfo
+	ver string
+}
+
+var versionCache struct {
+	sync.Mutex
+	entries map[string]cachedVer
+}
+
+func cachedVersionFunc(v *vault.Vault) func(string) (string, error) {
+	return func(name string) (string, error) {
+		p, err := v.VersionFile(name)
+		if err != nil {
+			return "", err
+		}
+		fi, err := os.Stat(p)
+		if err != nil {
+			return "", err
+		}
+		versionCache.Lock()
+		if c, ok := versionCache.entries[p]; ok && os.SameFile(c.fi, fi) && c.fi.Size() == fi.Size() && c.fi.ModTime().Equal(fi.ModTime()) {
+			versionCache.Unlock()
+			return c.ver, nil
+		}
+		versionCache.Unlock()
+		ver, vfi, err := vault.HashVersionFile(p)
+		if err != nil {
+			return "", err
+		}
+		versionCache.Lock()
+		if versionCache.entries == nil {
+			versionCache.entries = map[string]cachedVer{}
+		}
+		versionCache.entries[p] = cachedVer{fi: vfi, ver: ver}
+		versionCache.Unlock()
+		return ver, nil
+	}
+}
+
+func isGrantEntry(e audit.Entry) bool {
+	return e.OK && (e.Action == audit.Grant || e.Action == audit.Request) && e.For != "" && len(e.Names) > 0
+}
+
+// logCache keeps a windowed tail of the parsed audit log between snapshots
+// of the long running bar and panel, seeking to the last complete line on
+// append and re-reading on truncation or replacement.
 var logCache struct {
 	sync.Mutex
-	size    int64
-	mod     time.Time
-	entries []audit.Entry
+	file         string
+	fi           os.FileInfo
+	size         int64
+	mod          time.Time
+	offset       int64
+	entries      []audit.Entry
+	olderLast    map[string]time.Time
+	hasOlderLast bool
+	pruned       bool
+	windowStart  time.Time
+	absentGrants map[string]bool
+	// shared marks entries/olderLast as handed out to a caller, so the next
+	// mutation copies before writing.
+	shared bool
 }
 
-func cachedLog(file string) ([]audit.Entry, error) {
+func clearLogCache() {
+	logCache.Lock()
+	logCache.file = ""
+	logCache.fi = nil
+	logCache.size = 0
+	logCache.mod = time.Time{}
+	logCache.offset = 0
+	logCache.entries = nil
+	logCache.olderLast = nil
+	logCache.hasOlderLast = false
+	logCache.pruned = false
+	logCache.windowStart = time.Time{}
+	logCache.absentGrants = nil
+	logCache.shared = false
+	logCache.Unlock()
+
+	versionCache.Lock()
+	versionCache.entries = nil
+	versionCache.Unlock()
+}
+
+func resetLogCacheLocked() {
+	logCache.file = ""
+	logCache.fi = nil
+	logCache.size = 0
+	logCache.mod = time.Time{}
+	logCache.offset = 0
+	logCache.entries = nil
+	logCache.olderLast = nil
+	logCache.hasOlderLast = false
+	logCache.pruned = false
+	logCache.windowStart = time.Time{}
+	logCache.absentGrants = nil
+	logCache.shared = false
+}
+
+func cachedLog(file string, baseCutoff time.Time, needGrants []string, wantOlderLast bool) ([]audit.Entry, map[string]time.Time, error) {
 	logCache.Lock()
 	defer logCache.Unlock()
 	fi, err := os.Stat(file)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		resetLogCacheLocked()
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if fi.Size() == logCache.size && fi.ModTime().Equal(logCache.mod) {
-		return logCache.entries, nil
+	sameFile := logCache.file == file && logCache.fi != nil && os.SameFile(logCache.fi, fi)
+	needFull := !sameFile ||
+		fi.Size() < logCache.offset ||
+		(wantOlderLast && !logCache.hasOlderLast && logCache.pruned) ||
+		(logCache.pruned && baseCutoff.Before(logCache.windowStart)) ||
+		hasMissingNeedGrantLocked(needGrants)
+	if !needFull {
+		if fi.Size() != logCache.size || !fi.ModTime().Equal(logCache.mod) {
+			reset, err := tailLogLocked(file, fi, wantOlderLast)
+			if err != nil {
+				return nil, nil, err
+			}
+			needFull = reset
+		}
 	}
-	lines, _, err := audit.Read(file, nil)
+	if needFull {
+		if err := readLogFullLocked(file, baseCutoff, needGrants, wantOlderLast); err != nil {
+			return nil, nil, err
+		}
+	}
+	pruneLogLocked(baseCutoff, needGrants, wantOlderLast)
+	logCache.shared = true
+	return logCache.entries, logCache.olderLast, nil
+}
+
+func hasMissingNeedGrantLocked(needGrants []string) bool {
+	if !logCache.pruned || len(needGrants) == 0 {
+		return false
+	}
+	for _, n := range needGrants {
+		if logCache.absentGrants[n] {
+			continue
+		}
+		found := false
+		for i := len(logCache.entries) - 1; i >= 0; i-- {
+			if e := logCache.entries[i]; isGrantEntry(e) && slices.Contains(e.Names, n) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return true
+		}
+	}
+	return false
+}
+
+func tailLogLocked(file string, statFI os.FileInfo, wantOlderLast bool) (reset bool, err error) {
+	var appended []audit.Entry
+	var unabsent []string
+	var olderUpdates map[string]time.Time
+	newFI, nextOffset, _, err := audit.VisitFrom(file, logCache.offset, func(e audit.Entry) {
+		if logCache.pruned && !logCache.windowStart.IsZero() && e.TS.Before(logCache.windowStart) {
+			if (wantOlderLast || logCache.hasOlderLast) && e.Action == audit.Exec && e.OK {
+				if olderUpdates == nil {
+					olderUpdates = map[string]time.Time{}
+				}
+				for _, n := range e.Names {
+					if e.TS.After(olderUpdates[n]) {
+						olderUpdates[n] = e.TS
+					}
+				}
+			}
+			return
+		}
+		if isGrantEntry(e) && len(logCache.absentGrants) > 0 {
+			for _, n := range e.Names {
+				if logCache.absentGrants[n] {
+					unabsent = append(unabsent, n)
+				}
+			}
+		}
+		appended = append(appended, e)
+	})
+	if errors.Is(err, audit.ErrTruncated) {
+		return true, nil
+	}
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	entries := make([]audit.Entry, len(lines))
-	for i, l := range lines {
-		entries[i] = l.Entry
+	if newFI == nil {
+		resetLogCacheLocked()
+		return false, nil
 	}
-	logCache.size, logCache.mod, logCache.entries = fi.Size(), fi.ModTime(), entries
-	return entries, nil
+	if !os.SameFile(statFI, newFI) || newFI.Size() < logCache.offset {
+		return true, nil
+	}
+	if len(appended) > 0 {
+		if logCache.shared {
+			next := make([]audit.Entry, len(logCache.entries), len(logCache.entries)+len(appended))
+			copy(next, logCache.entries)
+			logCache.entries = next
+			if logCache.olderLast != nil {
+				logCache.olderLast = cloneTimeMap(logCache.olderLast)
+			}
+			logCache.shared = false
+		}
+		logCache.entries = append(logCache.entries, appended...)
+	}
+	if len(olderUpdates) > 0 {
+		if logCache.shared {
+			logCache.olderLast = cloneTimeMap(logCache.olderLast)
+			logCache.shared = false
+		}
+		if logCache.olderLast == nil {
+			logCache.olderLast = map[string]time.Time{}
+		}
+		for n, ts := range olderUpdates {
+			if ts.After(logCache.olderLast[n]) {
+				logCache.olderLast[n] = ts
+			}
+		}
+	}
+	for _, n := range unabsent {
+		delete(logCache.absentGrants, n)
+	}
+	logCache.fi = newFI
+	logCache.size = newFI.Size()
+	logCache.mod = newFI.ModTime()
+	logCache.offset = nextOffset
+	return false, nil
+}
+
+func readLogFullLocked(file string, baseCutoff time.Time, needGrants []string, wantOlderLast bool) error {
+	needSet := make(map[string]bool, len(needGrants))
+	for _, n := range needGrants {
+		needSet[n] = true
+	}
+	readPass := func(cutoff time.Time, trackGrants bool) (os.FileInfo, int64, []audit.Entry, map[string]time.Time, map[string]time.Time, bool, error) {
+		var entries []audit.Entry
+		var olderLast map[string]time.Time
+		var latestGrant map[string]time.Time
+		if wantOlderLast {
+			olderLast = map[string]time.Time{}
+		}
+		if trackGrants && len(needSet) > 0 {
+			latestGrant = map[string]time.Time{}
+		}
+		pruned := false
+		fi, nextOffset, _, err := audit.VisitFrom(file, 0, func(e audit.Entry) {
+			if trackGrants && len(needSet) > 0 && isGrantEntry(e) {
+				for _, n := range e.Names {
+					if needSet[n] {
+						latestGrant[n] = e.TS
+					}
+				}
+			}
+			if e.TS.Before(cutoff) {
+				pruned = true
+				if wantOlderLast && e.Action == audit.Exec && e.OK {
+					for _, n := range e.Names {
+						if e.TS.After(olderLast[n]) {
+							olderLast[n] = e.TS
+						}
+					}
+				}
+				return
+			}
+			entries = append(entries, e)
+		})
+		return fi, nextOffset, entries, olderLast, latestGrant, pruned, err
+	}
+
+	effective := baseCutoff
+	fi, nextOffset, entries, olderLast, latestGrant, pruned, err := readPass(effective, true)
+	if err != nil {
+		return err
+	}
+	if fi == nil {
+		resetLogCacheLocked()
+		return nil
+	}
+	earliest := effective
+	for _, n := range needGrants {
+		if ts, ok := latestGrant[n]; ok && ts.Before(earliest) {
+			earliest = ts
+		}
+	}
+	if earliest.Before(effective) {
+		effective = earliest
+		fi, nextOffset, entries, olderLast, _, pruned, err = readPass(effective, false)
+		if err != nil {
+			return err
+		}
+		if fi == nil {
+			resetLogCacheLocked()
+			return nil
+		}
+	}
+	var absent map[string]bool
+	for _, n := range needGrants {
+		if _, ok := latestGrant[n]; !ok {
+			if absent == nil {
+				absent = map[string]bool{}
+			}
+			absent[n] = true
+		}
+	}
+	var winStart time.Time
+	if pruned {
+		winStart = effective
+	}
+	logCache.file = file
+	logCache.fi = fi
+	logCache.size = fi.Size()
+	logCache.mod = fi.ModTime()
+	logCache.offset = nextOffset
+	logCache.entries = entries
+	logCache.olderLast = olderLast
+	logCache.hasOlderLast = wantOlderLast
+	logCache.pruned = pruned
+	logCache.windowStart = winStart
+	logCache.absentGrants = absent
+	logCache.shared = false
+	return nil
+}
+
+func pruneLogLocked(baseCutoff time.Time, needGrants []string, wantOlderLast bool) {
+	if len(logCache.entries) == 0 || !logCache.entries[0].TS.Before(baseCutoff) {
+		return
+	}
+	pruneCutoff := baseCutoff
+	for _, n := range needGrants {
+		for i := len(logCache.entries) - 1; i >= 0; i-- {
+			if e := logCache.entries[i]; isGrantEntry(e) && slices.Contains(e.Names, n) {
+				if e.TS.Before(pruneCutoff) {
+					pruneCutoff = e.TS
+				}
+				break
+			}
+		}
+	}
+	k := 0
+	for k < len(logCache.entries) && logCache.entries[k].TS.Before(pruneCutoff) {
+		k++
+	}
+	if k == 0 {
+		return
+	}
+	if wantOlderLast || logCache.hasOlderLast {
+		if logCache.shared {
+			logCache.olderLast = cloneTimeMap(logCache.olderLast)
+		}
+		if logCache.olderLast == nil {
+			logCache.olderLast = map[string]time.Time{}
+		}
+		for i := 0; i < k; i++ {
+			e := logCache.entries[i]
+			if e.Action == audit.Exec && e.OK {
+				for _, n := range e.Names {
+					if e.TS.After(logCache.olderLast[n]) {
+						logCache.olderLast[n] = e.TS
+					}
+				}
+			}
+		}
+		logCache.hasOlderLast = true
+	}
+	kept := make([]audit.Entry, len(logCache.entries)-k)
+	copy(kept, logCache.entries[k:])
+	logCache.entries = kept
+	logCache.pruned = true
+	logCache.windowStart = pruneCutoff
+	logCache.shared = false
+}
+
+func cloneTimeMap(src map[string]time.Time) map[string]time.Time {
+	if len(src) == 0 {
+		return map[string]time.Time{}
+	}
+	dst := make(map[string]time.Time, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func gatherGrants(v *vault.Vault) ([]board.GrantIn, []string, bool) {
+	kr, err := userKeyring()
+	if err != nil {
+		return nil, nil, false
+	}
+	grants, err := kr.List()
+	if err != nil {
+		return nil, nil, false
+	}
+	ver := cachedVersionFunc(v)
+	var out []board.GrantIn
+	var names []string
+	hasLive := false
+	for _, g := range grants {
+		st, err := grantStateOf(g, ver)
+		if err != nil || (!st.Live && !st.Changed) {
+			continue
+		}
+		gi := board.GrantIn{Name: g.Name, Changed: st.Changed}
+		if st.Expires != nil {
+			gi.Expires = *st.Expires
+		}
+		out = append(out, gi)
+		names = append(names, g.Name)
+		if st.Live {
+			hasLive = true
+		}
+	}
+	return out, names, hasLive
+}
+
+func hasAlarmBundle(cfg *board.Config) bool {
+	for _, b := range cfg.Bundle {
+		if b.Alarm {
+			return true
+		}
+	}
+	return false
+}
+
+func loadLockedState(p paths.Paths, entries []audit.Entry, now time.Time) *board.Locked {
+	l, ok := board.LoadLocked(p.BoardLocked())
+	if !ok {
+		return nil
+	}
+	// The lock note lasts until something is granted again.
+	regranted := false
+	for i := len(entries) - 1; i >= 0 && entries[i].TS.After(l.At); i-- {
+		if e := entries[i]; e.OK && (e.Action == audit.Grant || e.Action == audit.Request) {
+			regranted = true
+			break
+		}
+	}
+	if regranted || now.Sub(l.At) > 12*time.Hour {
+		board.ClearLocked(p.BoardLocked())
+		return nil
+	}
+	return &l
+}
+
+// barLamp gathers only what the waybar lamp needs.
+func barLamp(p paths.Paths) (board.Lamp, *board.Config, error) {
+	cfg, err := cachedBoardConfig(p.BoardConfig())
+	if err != nil {
+		return board.Lamp{}, nil, agenterr.New(agenterr.Usage, "%v", err)
+	}
+	v, err := cachedVault(p)
+	if err != nil {
+		return board.Lamp{}, cfg, err
+	}
+	now := time.Now()
+	grants, needGrants, hasLive := gatherGrants(v)
+	keepMissed := cfg.Asks.KeepMissed.D()
+	if keepMissed <= 0 {
+		keepMissed = 24 * time.Hour
+	}
+	keepWindow := max(keepMissed, 12*time.Hour)
+	logEntries, _, err := cachedLog(p.LogFile(), now.Add(-keepWindow), needGrants, false)
+	if err != nil {
+		return board.Lamp{}, cfg, err
+	}
+	in := board.Input{
+		Now:       now,
+		Config:    cfg,
+		Grants:    grants,
+		Log:       logEntries,
+		Asks:      board.ReadAsks(p.AsksDir(), now, brokerAlive),
+		Dismissed: board.LoadDismissed(p.BoardDismissed()),
+		Locked:    loadLockedState(p, logEntries, now),
+	}
+	if hasLive && hasAlarmBundle(cfg) {
+		names, err := v.PrivateNames()
+		if err != nil {
+			return board.Lamp{}, cfg, err
+		}
+		in.Secrets = make([]vault.Secret, len(names))
+		for i, n := range names {
+			in.Secrets[i] = vault.Secret{Name: n, Tier: vault.Private}
+		}
+	}
+	return board.BuildLamp(in), cfg, nil
 }
 
 // boardSnapshot gathers what Signal Box shows.
 func boardSnapshot(p paths.Paths) (board.Snapshot, *board.Config, error) {
-	cfg, err := board.LoadConfig(p.BoardConfig())
+	cfg, err := cachedBoardConfig(p.BoardConfig())
 	if err != nil {
 		return board.Snapshot{}, nil, agenterr.New(agenterr.Usage, "%v", err)
 	}
-	v, err := vault.Open(p)
+	v, err := cachedVault(p)
 	if err != nil {
 		return board.Snapshot{}, cfg, err
 	}
@@ -153,42 +703,19 @@ func boardSnapshot(p paths.Paths) (board.Snapshot, *board.Config, error) {
 	}
 	in.Home, _ = os.UserHomeDir()
 	_, in.Device = approveBy(v.Config())
-	if kr, err := userKeyring(); err == nil {
-		grants, err := kr.List()
-		if err == nil {
-			for _, g := range grants {
-				st, err := lookupGrant(kr, v, g.Name)
-				if err != nil || (!st.Live && !st.Changed) {
-					continue
-				}
-				gi := board.GrantIn{Name: g.Name, Changed: st.Changed}
-				if st.Expires != nil {
-					gi.Expires = *st.Expires
-				}
-				in.Grants = append(in.Grants, gi)
-			}
-		}
+	var needGrants []string
+	in.Grants, needGrants, _ = gatherGrants(v)
+	keepMissed := cfg.Asks.KeepMissed.D()
+	if keepMissed <= 0 {
+		keepMissed = 24 * time.Hour
 	}
-	if in.Log, err = cachedLog(p.LogFile()); err != nil {
+	keepWindow := max(keepMissed, 30*24*time.Hour)
+	if in.Log, in.OlderLastUsed, err = cachedLog(p.LogFile(), now.Add(-keepWindow), needGrants, true); err != nil {
 		return board.Snapshot{}, cfg, err
 	}
 	in.Asks = board.ReadAsks(p.AsksDir(), now, brokerAlive)
 	in.Dismissed = board.LoadDismissed(p.BoardDismissed())
-	if l, ok := board.LoadLocked(p.BoardLocked()); ok {
-		// The lock note lasts until something is granted again.
-		regranted := false
-		for i := len(in.Log) - 1; i >= 0 && in.Log[i].TS.After(l.At); i-- {
-			if e := in.Log[i]; e.OK && (e.Action == audit.Grant || e.Action == audit.Request) {
-				regranted = true
-				break
-			}
-		}
-		if regranted || now.Sub(l.At) > 12*time.Hour {
-			board.ClearLocked(p.BoardLocked())
-		} else {
-			in.Locked = &l
-		}
-	}
+	in.Locked = loadLockedState(p, in.Log, now)
 	return board.Build(in), cfg, nil
 }
 

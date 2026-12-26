@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"time"
 
@@ -40,6 +41,7 @@ func newExecCmd() *cobra.Command {
 		GroupID: groupAgent,
 		Args:    execArgs,
 		RunE: func(c *cobra.Command, args []string) error {
+			runtime.GOMAXPROCS(1)
 			dash := c.ArgsLenAtDash()
 			names, argv := args[:dash], args[dash:]
 			// The entry goes in before the child runs, which may take hours:

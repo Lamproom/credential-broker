@@ -10,6 +10,8 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
@@ -27,6 +29,7 @@ func newBoardServeCmd() *cobra.Command {
 		Hidden: true,
 		Args:   usageArgs(cobra.NoArgs),
 		RunE: func(c *cobra.Command, _ []string) error {
+			runtime.GOMAXPROCS(1)
 			p, err := paths.Resolve()
 			if err != nil {
 				return err
@@ -55,9 +58,17 @@ type boardServer struct {
 	lastSent []byte
 	// opening counts shows; the window sends back the one it speaks of.
 	opening int64
+	// lingerGen invalidates older linger timers on reopen or hide;
+	// lingerTimer retires the hidden window once after board.linger.
+	lingerGen   int64
+	lingerTimer *time.Timer
+	// tickStop stops the 1s snapshot ticker while hidden.
+	tickStop chan struct{}
 	// barPress is when a press on the bar closed the panel, and toldAt when
 	// another drawer last told it to hide.
 	barPress, toldAt time.Time
+	// drawerMu serializes active-drawer file updates; lock order is drawerMu -> mu.
+	drawerMu sync.Mutex
 }
 
 // sameClick is how soon after a press on the bar a toggle is that same press.
@@ -79,9 +90,9 @@ func (s *boardServer) swallowToggle() bool {
 // animation.
 func (s *boardServer) closing(m boardAction) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	// The panel was shown again, or a toggle closed it first.
 	if m.Opening != s.opening || !s.visible {
+		s.mu.Unlock()
 		return
 	}
 	s.visible, s.hiddenAt = false, time.Now()
@@ -89,6 +100,13 @@ func (s *boardServer) closing(m boardAction) {
 	if m.Bar {
 		s.barPress = s.hiddenAt
 	}
+	gen, needTimer := s.beginHideLocked()
+	s.mu.Unlock()
+	if needTimer {
+		go s.scheduleLinger(gen)
+	}
+	dir := drawersDir()
+	go s.clearDrawerActive(dir)
 }
 
 // told hides the panel because another app's drawer opened.
@@ -120,7 +138,6 @@ func (s *boardServer) serve() error {
 	} else {
 		defer stop()
 	}
-	go s.tick()
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -233,14 +250,19 @@ func (s *boardServer) ensureWindow() error {
 	}
 	ready := make(chan struct{})
 	// A new window has not been hidden yet: without this, a hiddenAt left
-	// from the last window (which lingered out long ago) let tick retire
+	// from the last window (which lingered out long ago) let retire drop
 	// this one while its page loaded, and the click that opened it showed
 	// nothing.
+	s.lingerGen++
+	if s.lingerTimer != nil {
+		s.lingerTimer.Stop()
+		s.lingerTimer = nil
+	}
 	s.child, s.childIn, s.ready, s.lastSent, s.hiddenAt = cmd, in, ready, nil, time.Time{}
 	s.mu.Unlock()
 	go s.readWindow(cmd, out, ready)
 
-	cfg, _ := board.LoadConfig(s.p.BoardConfig())
+	cfg, _ := cachedBoardConfig(s.p.BoardConfig())
 	if cfg == nil {
 		cfg = &board.Config{}
 		cfg.Defaults()
@@ -250,8 +272,16 @@ func (s *boardServer) ensureWindow() error {
 	case <-ready:
 	case <-time.After(8 * time.Second):
 		s.mu.Lock()
-		s.hiddenAt = time.Now()
+		var gen int64
+		var needTimer bool
+		if s.child == cmd {
+			s.hiddenAt = time.Now()
+			gen, needTimer = s.beginHideLocked()
+		}
 		s.mu.Unlock()
+		if needTimer {
+			go s.scheduleLinger(gen)
+		}
 		return errors.New("the Signal Box window did not load")
 	}
 	s.send(map[string]any{"type": "init", "theme": board.LoadTheme(board.DrawersCSS(home), s.p.BoardCSS()), "bar": cfg.Board.Namespace})
@@ -274,10 +304,21 @@ func (s *boardServer) readWindow(cmd *exec.Cmd, out io.Reader, ready chan struct
 		case "hidden":
 			fmt.Fprintf(s.stderr, "board: %s\n", sc.Bytes())
 			s.mu.Lock()
-			if m.Opening == s.opening {
+			var gen int64
+			var needTimer, wasVis bool
+			if m.Opening == s.opening && s.visible {
 				s.visible, s.hiddenAt = false, time.Now()
+				gen, needTimer = s.beginHideLocked()
+				wasVis = true
 			}
 			s.mu.Unlock()
+			if needTimer {
+				go s.scheduleLinger(gen)
+			}
+			if wasVis {
+				dir := drawersDir()
+				go s.clearDrawerActive(dir)
+			}
 		case "closing":
 			s.closing(m)
 		case "action":
@@ -288,13 +329,27 @@ func (s *boardServer) readWindow(cmd *exec.Cmd, out io.Reader, ready chan struct
 	}
 	err := cmd.Wait()
 	s.mu.Lock()
+	wasVis := false
 	if s.child == cmd {
+		wasVis = s.visible
+		s.lingerGen++
+		if s.lingerTimer != nil {
+			s.lingerTimer.Stop()
+			s.lingerTimer = nil
+		}
+		if s.tickStop != nil {
+			close(s.tickStop)
+			s.tickStop = nil
+		}
 		s.child, s.childIn, s.visible = nil, nil, false
 		if err != nil {
 			fmt.Fprintf(s.stderr, "board: window exited: %v\n", err)
 		}
 	}
 	s.mu.Unlock()
+	if wasVis {
+		s.clearDrawerActive(drawersDir())
+	}
 	// After the state is cleared, so a show waiting on ready sees the
 	// window is gone.
 	readyOnce.Do(func() { close(ready) })
@@ -304,31 +359,42 @@ func (s *boardServer) show(a *board.Anchor, tab string) error {
 	// A window that quits while it loads gets one more try; never mark
 	// the panel visible with no window behind it, or the next click is
 	// taken as a close.
+	var anchor *board.Anchor
+	var opening int64
 	for try := 0; ; try++ {
 		if err := s.ensureWindow(); err != nil {
 			return err
 		}
 		s.mu.Lock()
-		alive := s.childIn != nil
+		if s.childIn == nil {
+			s.mu.Unlock()
+			if try == 1 {
+				return errors.New("the Signal Box window quit as it opened; see board.log")
+			}
+			continue
+		}
+		if a != nil {
+			s.anchor = a
+		}
+		anchor = s.anchor
+		s.visible = true
+		s.lastSent = nil
+		s.barPress = time.Time{}
+		s.opening++
+		opening = s.opening
+		s.lingerGen++
+		if s.lingerTimer != nil {
+			s.lingerTimer.Stop()
+			s.lingerTimer = nil
+		}
+		if s.tickStop == nil {
+			stop := make(chan struct{})
+			s.tickStop = stop
+			go s.tick(stop)
+		}
 		s.mu.Unlock()
-		if alive {
-			break
-		}
-		if try == 1 {
-			return errors.New("the Signal Box window quit as it opened; see board.log")
-		}
+		break
 	}
-	s.mu.Lock()
-	if a != nil {
-		s.anchor = a
-	}
-	anchor := s.anchor
-	s.visible = true
-	s.lastSent = nil
-	s.barPress = time.Time{}
-	s.opening++
-	opening := s.opening
-	s.mu.Unlock()
 	home, _ := os.UserHomeDir()
 	s.send(map[string]any{"type": "theme", "theme": board.LoadTheme(board.DrawersCSS(home), s.p.BoardCSS())})
 	s.push()
@@ -336,17 +402,85 @@ func (s *boardServer) show(a *board.Anchor, tab string) error {
 		fmt.Fprintf(s.stderr, "board: show anchor %s\n", b)
 	}
 	s.send(map[string]any{"type": "show", "anchor": anchor, "tab": tab, "opening": opening})
-	// One drawer open at a time across the waybar apps: the others close.
+	// One drawer open at a time across the waybar apps: claim active
+	// synchronously under drawerMu (and active.lock), then notify off-thread.
 	dir := drawersDir()
-	go tellDrawers(dir, drawerName, markDrawer(dir, drawerName))
+	s.drawerMu.Lock()
+	s.mu.Lock()
+	still := s.visible && s.opening == opening
+	s.mu.Unlock()
+	if !still {
+		s.drawerMu.Unlock()
+		return nil
+	}
+	at, prev := claimActiveDrawer(dir, drawerName)
+	s.drawerMu.Unlock()
+	go tellDrawersFrom(dir, drawerName, prev, at)
 	return nil
+}
+
+func (s *boardServer) clearDrawerActive(dir string) {
+	s.drawerMu.Lock()
+	defer s.drawerMu.Unlock()
+	s.mu.Lock()
+	vis := s.visible
+	s.mu.Unlock()
+	if !vis {
+		clearActiveDrawer(dir, drawerName)
+	}
 }
 
 func (s *boardServer) hide() {
 	s.mu.Lock()
+	if !s.visible {
+		s.mu.Unlock()
+		return
+	}
 	s.visible, s.hiddenAt = false, time.Now()
+	gen, needTimer := s.beginHideLocked()
 	s.mu.Unlock()
+	if needTimer {
+		go s.scheduleLinger(gen)
+	}
+	dir := drawersDir()
+	go s.clearDrawerActive(dir)
 	s.send(map[string]string{"type": "hide"})
+}
+
+// beginHideLocked stops the snapshot ticker and invalidates any previous
+// linger timer. Caller must hold s.mu.
+func (s *boardServer) beginHideLocked() (gen int64, needTimer bool) {
+	if s.tickStop != nil {
+		close(s.tickStop)
+		s.tickStop = nil
+	}
+	s.lingerGen++
+	if s.lingerTimer != nil {
+		s.lingerTimer.Stop()
+		s.lingerTimer = nil
+	}
+	return s.lingerGen, s.child != nil && !s.hiddenAt.IsZero()
+}
+
+func (s *boardServer) readLinger() time.Duration {
+	linger := 10 * time.Minute
+	if s.p.Config != "" {
+		if cfg, err := cachedBoardConfig(s.p.BoardConfig()); err == nil && cfg.Board.Linger.D() > 0 {
+			linger = cfg.Board.Linger.D()
+		}
+	}
+	return linger
+}
+
+func (s *boardServer) scheduleLinger(gen int64) {
+	linger := s.readLinger()
+	s.mu.Lock()
+	if s.lingerGen != gen || s.visible || s.child == nil || s.hiddenAt.IsZero() {
+		s.mu.Unlock()
+		return
+	}
+	s.lingerTimer = time.AfterFunc(linger, func() { s.retireIf(gen) })
+	s.mu.Unlock()
 }
 
 // push sends a fresh snapshot to the page when it changed.
@@ -374,44 +508,69 @@ func (s *boardServer) push() {
 	s.send(map[string]any{"type": "snapshot", "snapshot": snap})
 }
 
-// tick refreshes the open panel every second and lets the hidden one go
-// once it has lingered.
-func (s *boardServer) tick() {
-	for range time.Tick(time.Second) {
-		s.mu.Lock()
-		vis, child, hiddenAt := s.visible, s.child, s.hiddenAt
-		s.mu.Unlock()
-		if vis {
+// tick refreshes the open panel every second until stop closes or it hides.
+func (s *boardServer) tick(stop <-chan struct{}) {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+			s.mu.Lock()
+			vis := s.visible
+			s.mu.Unlock()
+			if !vis {
+				return
+			}
 			s.push()
-			continue
-		}
-		if child == nil {
-			continue
-		}
-		linger := 10 * time.Minute
-		if cfg, err := board.LoadConfig(s.p.BoardConfig()); err == nil {
-			linger = cfg.Board.Linger.D()
-		}
-		if !hiddenAt.IsZero() && time.Since(hiddenAt) > linger {
-			s.retire(linger)
 		}
 	}
 }
 
 // retire lets the hidden window go once it has lingered: closing its
 // stdin makes it quit. It checks again under the lock, since a click may
-// have opened the panel or started a new window since tick looked.
+// have opened the panel or started a new window since the caller looked.
 func (s *boardServer) retire(linger time.Duration) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.visible || s.child == nil || s.hiddenAt.IsZero() || time.Since(s.hiddenAt) <= linger {
+		s.mu.Unlock()
 		return
 	}
-	if s.childIn != nil {
-		_ = s.childIn.Close()
-		s.childIn = nil
+	s.retireLocked()
+}
+
+func (s *boardServer) retireIf(gen int64) {
+	s.mu.Lock()
+	if s.lingerGen != gen || s.visible || s.child == nil || s.hiddenAt.IsZero() {
+		s.mu.Unlock()
+		return
 	}
+	s.retireLocked()
+}
+
+// retireLocked clears the hidden child and releases s.mu before closing its
+// stdin and dropping cached log state. Caller must hold s.mu.
+func (s *boardServer) retireLocked() {
+	s.lingerGen++
+	if s.lingerTimer != nil {
+		s.lingerTimer.Stop()
+		s.lingerTimer = nil
+	}
+	if s.tickStop != nil {
+		close(s.tickStop)
+		s.tickStop = nil
+	}
+	childIn := s.childIn
+	s.childIn = nil
 	s.child = nil
+	s.lastSent = nil
+	s.mu.Unlock()
+	if childIn != nil {
+		_ = childIn.Close()
+	}
+	clearLogCache()
+	debug.FreeOSMemory()
 }
 
 // boardAction is a message from the panel's page.

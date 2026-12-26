@@ -8,6 +8,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Lamproom/credential-broker/internal/paths"
@@ -71,15 +72,23 @@ func namespace(p paths.Paths) string {
 	return hex.EncodeToString(sum[:6])
 }
 
+var (
+	sandboxedOnce sync.Once
+	sandboxedVal  bool
+)
+
 // sandboxed reports whether this process runs in a user namespace other
 // than the initial one, whose uid_map covers every uid from 0. Tests
 // replace it.
 var sandboxed = func() bool {
-	b, err := os.ReadFile("/proc/self/uid_map")
-	if err != nil {
-		return false
-	}
-	return strings.Join(strings.Fields(string(b)), " ") != "0 0 4294967295"
+	sandboxedOnce.Do(func() {
+		b, err := os.ReadFile("/proc/self/uid_map")
+		if err != nil {
+			return
+		}
+		sandboxedVal = strings.Join(strings.Fields(string(b)), " ") != "0 0 4294967295"
+	})
+	return sandboxedVal
 }
 
 // noGrant reports an error that means no live grant.

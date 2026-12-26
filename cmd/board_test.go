@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Lamproom/credential-broker/internal/audit"
 	"github.com/Lamproom/credential-broker/internal/board"
 	"github.com/Lamproom/credential-broker/internal/paths"
 )
@@ -179,6 +181,7 @@ func fakeBoardWindow(t *testing.T) (got string) {
 // old window's hiddenAt let tick retire the new one while it loaded, and
 // the server still called the panel open, so the next click closed it.
 func TestShowSurvivesLingerWhileLoading(t *testing.T) {
+	t.Setenv("BAR_ANCHOR_RUNTIME_DIR", t.TempDir())
 	initVault(t)
 	got := fakeBoardWindow(t)
 	p, _ := paths.Resolve()
@@ -222,6 +225,7 @@ func TestShowSurvivesLingerWhileLoading(t *testing.T) {
 // A press on the bar icon closes the panel, and the bar then runs its toggle
 // for the same click, which must not open it again.
 func TestToggleAfterAPressOnTheBar(t *testing.T) {
+	t.Setenv("BAR_ANCHOR_RUNTIME_DIR", t.TempDir())
 	newServer := func() *boardServer {
 		return &boardServer{stderr: io.Discard, visible: true, opening: 3}
 	}
@@ -274,4 +278,205 @@ func TestToggleAfterAPressOnTheBar(t *testing.T) {
 	if !s.visible {
 		t.Error("an earlier opening's close hides this one")
 	}
+}
+
+type nopWriteCloser struct{ writes int }
+
+func (w *nopWriteCloser) Write(p []byte) (int, error) { w.writes++; return len(p), nil }
+func (w *nopWriteCloser) Close() error                { return nil }
+
+func TestHideDoesNotResetHiddenAtOrResend(t *testing.T) {
+	t.Setenv("BAR_ANCHOR_RUNTIME_DIR", t.TempDir())
+	past := time.Now().Add(-5 * time.Minute)
+	wc := &nopWriteCloser{}
+	s := &boardServer{
+		stderr:   io.Discard,
+		childIn:  wc,
+		visible:  false,
+		hiddenAt: past,
+		opening:  2,
+	}
+	s.hide()
+	if !s.hiddenAt.Equal(past) || wc.writes != 0 {
+		t.Fatalf("hide while already hidden: hiddenAt=%v (want %v) writes=%d", s.hiddenAt, past, wc.writes)
+	}
+
+	// readWindow's "hidden" message must not refresh hiddenAt if already hidden.
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = io.WriteString(pw, "{\"type\":\"hidden\",\"opening\":2}\n")
+		_ = pw.Close()
+	}()
+	ready := make(chan struct{})
+	s.readWindow(exec.Command("never-started"), pr, ready)
+	<-ready
+	if !s.hiddenAt.Equal(past) {
+		t.Fatalf("readWindow hidden reset hiddenAt: got %v, want %v", s.hiddenAt, past)
+	}
+}
+
+func TestLingerCancelledOnReopenAndRetireClearsLogCache(t *testing.T) {
+	t.Setenv("BAR_ANCHOR_RUNTIME_DIR", t.TempDir())
+	initVault(t)
+	p, _ := paths.Resolve()
+	clearLogCache()
+	if err := audit.Append(p.LogFile(), audit.Entry{TS: time.Now().UTC(), Action: audit.Get, Names: []string{"A"}, OK: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := cachedLog(p.LogFile(), time.Now().Add(-time.Hour), nil, false); err != nil {
+		t.Fatal(err)
+	}
+	wc := &nopWriteCloser{}
+	s := &boardServer{
+		p:        p,
+		stderr:   io.Discard,
+		child:    exec.Command("never-started"),
+		childIn:  wc,
+		visible:  false,
+		hiddenAt: time.Now().Add(-time.Minute),
+	}
+	// Schedule a short timer, then reopen (invalidate generation) before it fires.
+	s.lingerGen = 1
+	gen := s.lingerGen
+	s.lingerTimer = time.AfterFunc(40*time.Millisecond, func() { s.retireIf(gen) })
+	s.mu.Lock()
+	s.visible = true
+	s.lingerGen++
+	s.lingerTimer.Stop()
+	s.lingerTimer = nil
+	s.mu.Unlock()
+	time.Sleep(80 * time.Millisecond)
+	s.mu.Lock()
+	stillAlive := s.child != nil
+	s.mu.Unlock()
+	if !stillAlive {
+		t.Fatal("reopened window was retired by stale linger timer")
+	}
+
+	// Hide and retire explicitly: clears logCache and child.
+	s.hide()
+	s.mu.Lock()
+	s.hiddenAt = time.Now().Add(-20 * time.Minute)
+	s.mu.Unlock()
+	s.retire(10 * time.Minute)
+	s.retire(10 * time.Minute) // idempotent
+
+	logCache.Lock()
+	cleared := logCache.file == "" && len(logCache.entries) == 0 && logCache.olderLast == nil
+	logCache.Unlock()
+	if !cleared {
+		t.Fatal("retire did not clear logCache")
+	}
+	if s.child != nil || s.childIn != nil {
+		t.Fatal("retire did not clear child")
+	}
+}
+
+func TestCachedLogWindowAndBackfill(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "log.jsonl")
+	now := time.Now().UTC()
+
+	// Entry 40d ago (exec), 30h ago (grant of OLD_GRANT), 10m ago (exec).
+	if err := audit.Append(file, audit.Entry{TS: now.Add(-40 * 24 * time.Hour), Action: audit.Exec, Names: []string{"ANCIENT"}, OK: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := audit.Append(file, audit.Entry{TS: now.Add(-30 * time.Hour), Action: audit.Grant, Names: []string{"OLD_GRANT"}, For: "48h", OK: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := audit.Append(file, audit.Entry{TS: now.Add(-10 * time.Minute), Action: audit.Exec, Names: []string{"RECENT"}, OK: true}); err != nil {
+		t.Fatal(err)
+	}
+	clearLogCache()
+	t.Cleanup(clearLogCache)
+
+	// Bar window (24h) without live grants drops the 30h grant.
+	got, _, err := cachedLog(file, now.Add(-24*time.Hour), nil, false)
+	if err != nil || len(got) != 1 || got[0].Names[0] != "RECENT" {
+		t.Fatalf("bar window: %+v err=%v", got, err)
+	}
+
+	// Bar window with live OLD_GRANT backfills back to the 30h grant.
+	got, _, err = cachedLog(file, now.Add(-24*time.Hour), []string{"OLD_GRANT"}, false)
+	if err != nil || len(got) != 2 || got[0].Names[0] != "OLD_GRANT" || got[1].Names[0] != "RECENT" {
+		t.Fatalf("bar backfill: %+v err=%v", got, err)
+	}
+
+	// Board 30d window keeps 30h + 10m and records 40d exec in olderLast.
+	got, older, err := cachedLog(file, now.Add(-30*24*time.Hour), nil, true)
+	if err != nil || len(got) != 2 || older["ANCIENT"].IsZero() {
+		t.Fatalf("board window: entries=%d older=%v err=%v", len(got), older, err)
+	}
+	// A subsequent bar call (wantOlderLast=false) must keep folding pruned
+	// execs into olderLast while hasOlderLast remains true: ANCIENT2 hits
+	// tailLogLocked (before windowStart) and RECENT hits pruneLogLocked.
+	if err := audit.Append(file, audit.Entry{TS: now.Add(-45 * 24 * time.Hour), Action: audit.Exec, Names: []string{"ANCIENT2"}, OK: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := cachedLog(file, now, nil, false); err != nil {
+		t.Fatalf("bar after board: %v", err)
+	}
+	logCache.Lock()
+	foldedBoth := !logCache.olderLast["ANCIENT2"].IsZero() && !logCache.olderLast["RECENT"].IsZero()
+	hasOlder := logCache.hasOlderLast
+	logCache.Unlock()
+	if !foldedBoth || !hasOlder {
+		t.Fatalf("bar after board failed to fold into olderLast: foldedBoth=%v hasOlder=%v", foldedBoth, hasOlder)
+	}
+	// Restore board 30d window with OLD_GRANT for the append assertion below.
+	got, older, err = cachedLog(file, now.Add(-30*24*time.Hour), []string{"OLD_GRANT"}, true)
+	if err != nil || len(got) != 2 || older["ANCIENT"].IsZero() || older["ANCIENT2"].IsZero() {
+		t.Fatalf("board after bar: entries=%d older=%v err=%v", len(got), older, err)
+	}
+	if err := audit.Append(file, audit.Entry{TS: now.Add(-1 * time.Minute), Action: audit.Exec, Names: []string{"APPENDED"}, OK: true}); err != nil {
+		t.Fatal(err)
+	}
+	got, older, err = cachedLog(file, now.Add(-30*24*time.Hour), nil, true)
+	if err != nil || len(got) != 3 || got[2].Names[0] != "APPENDED" || older["ANCIENT"].IsZero() {
+		t.Fatalf("incremental append: entries=%+v older=%v err=%v", got, older, err)
+	}
+
+	// Replace file completely: cache resets.
+	repl := filepath.Join(dir, "repl.jsonl")
+	if err := audit.Append(repl, audit.Entry{TS: now, Action: audit.Exec, Names: []string{"REPLACED"}, OK: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(repl, file); err != nil {
+		t.Fatal(err)
+	}
+	got, older, err = cachedLog(file, now.Add(-30*24*time.Hour), nil, true)
+	if err != nil || len(got) != 1 || got[0].Names[0] != "REPLACED" || len(older) != 0 {
+		t.Fatalf("replaced: entries=%+v older=%v err=%v", got, older, err)
+	}
+}
+
+func TestBarLampMatchesSnapshot(t *testing.T) {
+	grantVault(t)
+	clearLogCache()
+	t.Cleanup(clearLogCache)
+	p, _ := paths.Resolve()
+	check := func(label string) {
+		t.Helper()
+		snap, _, err := boardSnapshot(p)
+		if err != nil {
+			t.Fatalf("%s snapshot: %v", label, err)
+		}
+		lamp, _, err := barLamp(p)
+		if err != nil {
+			t.Fatalf("%s barLamp: %v", label, err)
+		}
+		if lamp.Level != snap.Lamp.Level || lamp.Count != snap.Lamp.Count || lamp.Tooltip != snap.Lamp.Tooltip {
+			t.Fatalf("%s mismatch: lamp=%+v snap=%+v", label, lamp, snap.Lamp)
+		}
+	}
+	check("quiet")
+	mustRun(t, "grant", "API_TOKEN", "DB_PASS", "--for", "1h")
+	check("live")
+	home := os.Getenv("BROKER_HOME")
+	if err := os.WriteFile(filepath.Join(home, "config", "board.toml"), []byte("[[bundle]]\nname = \"open\"\nsecrets = [\"*\"]\nalarm = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check("alarm-open")
+	mustRun(t, "revoke", "--all")
+	check("after-revoke")
 }

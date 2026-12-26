@@ -297,11 +297,80 @@ func Copies(file string) (map[string][]Copy, error) {
 	return out, nil
 }
 
+// ErrTruncated reports that the log file shrank below the requested offset.
+var ErrTruncated = errors.New("audit log truncated")
+
+// VisitFrom streams complete, newline-terminated entries from file starting
+// at byte offset, calling fn for each valid entry without retaining raw line
+// bytes. It returns the file's info, the byte offset just past the last
+// complete line seen, and the number of malformed complete lines skipped.
+// A missing file returns nil info, offset 0, and no error.
+func VisitFrom(file string, offset int64, fn func(Entry)) (os.FileInfo, int64, int, error) {
+	f, err := os.Open(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, 0, 0, nil
+	}
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if offset > fi.Size() {
+		return fi, 0, 0, ErrTruncated
+	}
+	if offset > 0 {
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return fi, 0, 0, err
+		}
+	}
+	nextOffset := offset
+	var bad int
+	br := bufio.NewReaderSize(f, 64<<10)
+	for {
+		raw, n, long, ended, err := readLineCounted(br)
+		if err != nil && err != io.EOF {
+			return fi, nextOffset, bad, err
+		}
+		if !ended {
+			// Leave a partial trailing line unconsumed until its newline lands.
+			return fi, nextOffset, bad, nil
+		}
+		nextOffset += n
+		raw = bytes.TrimSpace(raw)
+		switch {
+		case long:
+			bad++
+		case len(raw) == 0:
+		default:
+			var e Entry
+			if json.Unmarshal(raw, &e) != nil || e.Action == "" {
+				bad++
+			} else {
+				fn(e)
+			}
+		}
+		if err == io.EOF {
+			return fi, nextOffset, bad, nil
+		}
+	}
+}
+
 // readLine reads one line into memory of its own. One over maxLine is read
 // past, and reported as long.
 func readLine(br *bufio.Reader) (line []byte, long bool, err error) {
+	line, _, long, _, err = readLineCounted(br)
+	return line, long, err
+}
+
+// readLineCounted reads one line, reporting total bytes consumed and whether
+// it ended with a newline.
+func readLineCounted(br *bufio.Reader) (line []byte, n int64, long bool, ended bool, err error) {
 	for {
 		part, err := br.ReadSlice('\n')
+		n += int64(len(part))
 		if len(line)+len(part) > maxLine {
 			long, line = true, nil
 		}
@@ -309,7 +378,8 @@ func readLine(br *bufio.Reader) (line []byte, long bool, err error) {
 			line = append(line, part...)
 		}
 		if err != bufio.ErrBufferFull {
-			return line, long, err
+			ended = len(part) > 0 && part[len(part)-1] == '\n'
+			return line, n, long, ended, err
 		}
 	}
 }

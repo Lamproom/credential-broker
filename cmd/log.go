@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"fmt"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,7 +14,6 @@ import (
 	"github.com/Lamproom/credential-broker/internal/audit"
 	"github.com/Lamproom/credential-broker/internal/paths"
 	"github.com/Lamproom/credential-broker/internal/plain"
-	"github.com/Lamproom/credential-broker/internal/procinfo"
 	"github.com/Lamproom/credential-broker/internal/vault"
 )
 
@@ -157,14 +155,6 @@ func entryRow(l audit.Line, running bool) logRow {
 // brokerAlive reports whether pid is a live broker other than this one.
 // A var so tests can stand in for a process.
 var brokerAlive = defaultBrokerAlive
-
-func defaultBrokerAlive(pid int) bool {
-	if pid <= 0 || pid == os.Getpid() {
-		return false
-	}
-	self, other := procinfo.Ancestry(os.Getpid()), procinfo.Ancestry(pid)
-	return len(self) > 0 && len(other) > 0 && other[0] == self[0]
-}
 
 // stillRunning marks, by index into lines, each exec that handed out its
 // secrets, has no exit after it under the same pid, and whose broker is

@@ -222,7 +222,7 @@
   // opening is the number broker gave the last show. run counts shows and
   // hides, so that a step of one that another has overtaken is dropped.
   // ending is the close whose animation is running.
-  let opening = 0, run = 0, ending = null;
+  let opening = 0, run = 0, ending = null, countdownTimer = null;
   let actionSeq = 0;
   const pending = {};
   const now = () => Date.now() - skew;
@@ -351,6 +351,7 @@
       playIn(mine);
       p.classList.add("open");
       open = true;
+      startCountdowns();
       syncScrim(true);
       setTimeout(() => p.focus(), 30);
     };
@@ -363,10 +364,11 @@
     if (ending) return;
     const mine = ++run;
     const hidden = () => { post({ type: "hidden", opening, why: why || "" }); if (then) then(); };
-    if (!open) { hidden(); return; }
+    if (!open) { stopCountdowns(); hidden(); return; }
     // The window lets go of the pointer and the keyboard first.
     post({ type: "closing", opening, why: why || "" });
     open = false;
+    stopCountdowns();
     syncScrim(false);
     if (document.activeElement) document.activeElement.blur();
     const p = $("panel");
@@ -789,19 +791,27 @@
     document.querySelectorAll(".grant, .missed").forEach((el, i) => el.classList.toggle("sel", i === sel));
   }
 
-  // Countdowns move every second between snapshots.
-  setInterval(() => {
-    if (!open || !snap) return;
-    document.querySelectorAll("[data-ring]").forEach((host) => {
-      const g = snap.grants.find((x) => x.id === host.getAttribute("data-ring"));
-      if (!g) return;
-      const ms = t(g.expires) - now(), c = 2 * Math.PI * 18;
-      host.querySelector(".arc").setAttribute("stroke-dashoffset", (c * (1 - Math.max(0.02, Math.min(1, ms / (g.total * 1000))))).toFixed(2));
-      host.querySelector("text").textContent = left(ms);
-    });
-    document.querySelectorAll("[data-left]").forEach((el) => { el.textContent = left(t(el.getAttribute("data-left")) - now()); });
-    document.querySelectorAll("[data-deadline]").forEach((el) => { el.textContent = mmss(t(el.getAttribute("data-deadline")) - now()); });
-  }, 1000);
+  // Countdowns move every second between snapshots while the panel is open.
+  function startCountdowns() {
+    if (countdownTimer !== null) return;
+    countdownTimer = setInterval(() => {
+      if (!open || !snap) return;
+      document.querySelectorAll("[data-ring]").forEach((host) => {
+        const g = snap.grants.find((x) => x.id === host.getAttribute("data-ring"));
+        if (!g) return;
+        const ms = t(g.expires) - now(), c = 2 * Math.PI * 18;
+        host.querySelector(".arc").setAttribute("stroke-dashoffset", (c * (1 - Math.max(0.02, Math.min(1, ms / (g.total * 1000))))).toFixed(2));
+        host.querySelector("text").textContent = left(ms);
+      });
+      document.querySelectorAll("[data-left]").forEach((el) => { el.textContent = left(t(el.getAttribute("data-left")) - now()); });
+      document.querySelectorAll("[data-deadline]").forEach((el) => { el.textContent = mmss(t(el.getAttribute("data-deadline")) - now()); });
+    }, 1000);
+  }
+  function stopCountdowns() {
+    if (countdownTimer === null) return;
+    clearInterval(countdownTimer);
+    countdownTimer = null;
+  }
 
   // ---------- keys
   document.addEventListener("keydown", (e) => {

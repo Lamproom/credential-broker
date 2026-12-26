@@ -6,3 +6,8 @@ import "os"
 func lockDrawer(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
 }
+
+// lockActiveDrawer only opens the file: the drawers are Linux layer-shell panels.
+func lockActiveDrawer(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+}

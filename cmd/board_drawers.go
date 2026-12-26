@@ -13,6 +13,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 // One drawer open at a time across the waybar apps, the protocol of
@@ -24,7 +25,11 @@ import (
 // apps. A listener holds <name>.lock; a socket nobody listens on is removed
 // by whoever can take its lock.
 
-const drawerName = "broker-board"
+const (
+	drawerName           = "broker-board"
+	drawerActiveFile     = "active"
+	drawerActiveLockFile = "active.lock"
+)
 
 var drawerTimeout = 300 * time.Millisecond
 
@@ -54,6 +59,9 @@ func drawersDir() string {
 // listenDrawers calls onHide each time another app's drawer opens, until
 // the returned func stops it.
 func listenDrawers(dir, name string, onHide func()) (func(), error) {
+	if !validDrawerName(name) {
+		return nil, fmt.Errorf("invalid drawer name %q", name)
+	}
 	if dir == "" {
 		return func() {}, nil
 	}
@@ -155,11 +163,149 @@ func markDrawer(dir, name string) int64 {
 	return at
 }
 
-// tellDrawers tells every other drawer in dir to close, for a drawer that
+// activeDrawerPath is the path to the shared active-drawer marker file.
+func activeDrawerPath(dir string) string {
+	return filepath.Join(dir, drawerActiveFile)
+}
+
+func validDrawerName(name string) bool {
+	if name == "" || name == "." || name == ".." || name == drawerActiveFile || name == drawerActiveLockFile {
+		return false
+	}
+	if strings.TrimSpace(name) != name || strings.ContainsAny(name, "/\\\x00") {
+		return false
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func readActiveDrawer(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	b, err := os.ReadFile(activeDrawerPath(dir))
+	if err != nil {
+		return ""
+	}
+	name := strings.TrimSpace(string(b))
+	if !validDrawerName(name) {
+		return ""
+	}
+	return name
+}
+
+// claimActiveDrawer acquires active.lock, records this drawer's open time,
+// reads the previously active drawer, and atomically records name as active,
+// releasing active.lock before returning. If locking or writing fails, prev is
+// empty so callers fall back to broadcasting without modifying active.
+func claimActiveDrawer(dir, name string) (at int64, prev string) {
+	if dir == "" || !validDrawerName(name) {
+		return 0, ""
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return markDrawer(dir, name), ""
+	}
+	lock, err := lockActiveDrawer(filepath.Join(dir, drawerActiveLockFile))
+	if err != nil {
+		return markDrawer(dir, name), ""
+	}
+	defer lock.Close()
+	at = markDrawer(dir, name)
+	prev = readActiveDrawer(dir)
+	if !setActiveDrawer(dir, name) {
+		return at, ""
+	}
+	return at, prev
+}
+
+// setActiveDrawer atomically records name as the active drawer in dir.
+func setActiveDrawer(dir, name string) bool {
+	if dir == "" || !validDrawerName(name) {
+		return false
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false
+	}
+	f, err := os.CreateTemp(dir, ".active-*")
+	if err != nil {
+		return false
+	}
+	tmp := f.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return false
+	}
+	if _, err := f.WriteString(name); err != nil {
+		f.Close()
+		return false
+	}
+	if err := f.Close(); err != nil {
+		return false
+	}
+	if err := os.Rename(tmp, activeDrawerPath(dir)); err != nil {
+		return false
+	}
+	ok = true
+	return true
+}
+
+// clearActiveDrawer removes the active marker under active.lock only when it
+// still names name.
+func clearActiveDrawer(dir, name string) {
+	if dir == "" || !validDrawerName(name) {
+		return
+	}
+	lock, err := lockActiveDrawer(filepath.Join(dir, drawerActiveLockFile))
+	if err != nil {
+		return
+	}
+	defer lock.Close()
+	if readActiveDrawer(dir) == name {
+		_ = os.Remove(activeDrawerPath(dir))
+	}
+}
+
+func tellOneDrawer(path string, at int64) bool {
+	conn, err := net.DialTimeout("unix", path, drawerTimeout)
+	if err != nil {
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			removeDeadDrawer(path)
+		}
+		return false
+	}
+	defer conn.Close()
+	_ = conn.SetWriteDeadline(time.Now().Add(drawerTimeout))
+	_, err = fmt.Fprintf(conn, "hide\nopened %d\n", at)
+	return err == nil
+}
+
+// tellDrawers tells the active drawer (or every other drawer in dir if the
+// active marker is absent, stale, or unreachable) to close, for a drawer that
 // opened at at, and returns how many took it.
 func tellDrawers(dir, name string, at int64) int {
+	return tellDrawersFrom(dir, name, readActiveDrawer(dir), at)
+}
+
+func tellDrawersFrom(dir, name, active string, at int64) int {
 	if dir == "" {
 		return 0
+	}
+	failed := ""
+	if active != "" && active != name && validDrawerName(active) {
+		if tellOneDrawer(filepath.Join(dir, active+".sock"), at) {
+			return 1
+		}
+		failed = active + ".sock"
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -167,22 +313,12 @@ func tellDrawers(dir, name string, at int64) int {
 	}
 	told := 0
 	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".sock") || e.Name() == name+".sock" {
+		if !strings.HasSuffix(e.Name(), ".sock") || e.Name() == name+".sock" || e.Name() == failed {
 			continue
 		}
-		path := filepath.Join(dir, e.Name())
-		conn, err := net.DialTimeout("unix", path, drawerTimeout)
-		if err != nil {
-			if errors.Is(err, syscall.ECONNREFUSED) {
-				removeDeadDrawer(path)
-			}
-			continue
-		}
-		_ = conn.SetWriteDeadline(time.Now().Add(drawerTimeout))
-		if _, err := fmt.Fprintf(conn, "hide\nopened %d\n", at); err == nil {
+		if tellOneDrawer(filepath.Join(dir, e.Name()), at) {
 			told++
 		}
-		conn.Close()
 	}
 	return told
 }

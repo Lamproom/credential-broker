@@ -255,6 +255,12 @@ func lookupGrant(kr *keyring.Keyring, v *vault.Vault, name string) (grantState, 
 	if err != nil {
 		return grantState{}, err
 	}
+	return grantStateOf(g, v.Version)
+}
+
+// grantStateOf checks a grant already retrieved from the keyring against the
+// vault's version returned by version.
+func grantStateOf(g keyring.Grant, version func(string) (string, error)) (grantState, error) {
 	var st grantState
 	if g.Version == "" {
 		return st, nil
@@ -263,7 +269,7 @@ func lookupGrant(kr *keyring.Keyring, v *vault.Vault, name string) (grantState, 
 		exp := g.Expires.UTC()
 		st.Expires = &exp
 	}
-	now, err := v.Version(name)
+	now, err := version(g.Name)
 	if err != nil {
 		return grantState{}, err
 	}

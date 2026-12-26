@@ -238,3 +238,85 @@ func TestCopies(t *testing.T) {
 		t.Errorf("missing log: %v %v", got, err)
 	}
 }
+
+func TestVisitFrom(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "log.jsonl")
+	write := func(s string) {
+		t.Helper()
+		f, err := os.OpenFile(file, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(s); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	collect := func(offset int64) (os.FileInfo, int64, int, []string, error) {
+		t.Helper()
+		var got []string
+		fi, next, bad, err := VisitFrom(file, offset, func(e Entry) {
+			if len(e.Names) > 0 {
+				got = append(got, e.Names[0])
+			} else {
+				got = append(got, string(e.Action))
+			}
+		})
+		return fi, next, bad, got, err
+	}
+
+	// Missing file returns nil FileInfo and offset 0.
+	if fi, next, bad, got, err := collect(0); err != nil || fi != nil || next != 0 || bad != 0 || len(got) != 0 {
+		t.Fatalf("missing: %v %d %d %v %v", fi, next, bad, got, err)
+	}
+
+	// Complete line followed by a partial trailing line without newline.
+	line1 := `{"action":"get","names":["ONE"],"ok":true}` + "\n"
+	part2 := `{"action":"get","names":["T`
+	write(line1 + part2)
+	fi1, off1, bad, got, err := collect(0)
+	if err != nil || bad != 0 || !slices.Equal(got, []string{"ONE"}) || off1 != int64(len(line1)) {
+		t.Fatalf("partial: off=%d (want %d) bad=%d got=%v err=%v", off1, len(line1), bad, got, err)
+	}
+
+	// Completing the trailing line resumes from off1 and parses only TWO.
+	write(`WO"],"ok":true}` + "\n")
+	_, off2, bad, got, err := collect(off1)
+	if err != nil || bad != 0 || !slices.Equal(got, []string{"TWO"}) || off2 <= off1 {
+		t.Fatalf("completed: off=%d bad=%d got=%v err=%v", off2, bad, got, err)
+	}
+
+	// Malformed line and oversized line advance offset without hiding later lines.
+	write("not-json\n")
+	write(fmt.Sprintf("{\"action\":\"exec\",\"cmd\":%q}\n", strings.Repeat("x", maxLine)))
+	write(`{"action":"get","names":["THREE"],"ok":true}` + "\n")
+	_, off3, bad, got, err := collect(off2)
+	if err != nil || bad != 2 || !slices.Equal(got, []string{"THREE"}) || off3 <= off2 {
+		t.Fatalf("malformed+long: off=%d bad=%d got=%v err=%v", off3, bad, got, err)
+	}
+
+	// Truncation below offset reports ErrTruncated.
+	if err := os.Truncate(file, 5); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, err := collect(off3); err != ErrTruncated {
+		t.Fatalf("truncated: got err %v, want ErrTruncated", err)
+	}
+
+	// File replacement changes file identity (!os.SameFile).
+	repl := filepath.Join(dir, "repl.jsonl")
+	if err := os.WriteFile(repl, []byte(`{"action":"get","names":["NEW"],"ok":true}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(repl, file); err != nil {
+		t.Fatal(err)
+	}
+	fi2, _, _, got, err := collect(0)
+	if err != nil || os.SameFile(fi1, fi2) || !slices.Equal(got, []string{"NEW"}) {
+		t.Fatalf("replaced: same=%v got=%v err=%v", os.SameFile(fi1, fi2), got, err)
+	}
+}

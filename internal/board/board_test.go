@@ -452,3 +452,142 @@ func TestAsksOtherFiles(t *testing.T) {
 		t.Fatalf("%d files left, want 3", len(entries))
 	}
 }
+
+func TestBuildLampMatchesBuild(t *testing.T) {
+	now := time.Date(2026, 12, 16, 15, 0, 0, 0, time.UTC)
+	secrets := []vault.Secret{
+		{Name: "A", Tier: vault.Private},
+		{Name: "B", Tier: vault.Private},
+		{Name: "C", Tier: vault.Private},
+		{Name: "PUB", Tier: vault.Public},
+	}
+	grantA := entry(now.Add(-57*time.Minute), audit.Request, true, "A")
+	grantA.For = "1h"
+	execA := entry(now.Add(-3*time.Minute), audit.Exec, true, "A")
+	grantAll := entry(now.Add(-20*time.Minute), audit.Request, true, "A", "B", "C")
+	grantAll.For = "1h"
+	miss1 := entry(now.Add(-2*time.Hour), audit.Request, false, "Z")
+	miss1.Error, miss1.For = "request_timeout", "1h"
+	miss2 := entry(now.Add(-1*time.Hour), audit.Request, false, "Z")
+	miss2.Error, miss2.For = "request_timeout", "1h"
+	cfg := &Config{Bundle: []Bundle{{Name: "open", Secrets: []string{"*"}, Alarm: true}}}
+	cfg.Defaults()
+
+	cases := []struct {
+		name string
+		in   Input
+	}{
+		{
+			name: "quiet",
+			in:   Input{Now: now, Secrets: secrets, Config: cfg},
+		},
+		{
+			name: "locked",
+			in:   Input{Now: now, Secrets: secrets, Config: cfg, Locked: &Locked{At: now.Add(-10 * time.Minute), Names: []string{"A"}}},
+		},
+		{
+			name: "missed",
+			in:   Input{Now: now, Secrets: secrets, Config: cfg, Log: []audit.Entry{miss1, miss2}},
+		},
+		{
+			name: "live",
+			in: Input{
+				Now: now, Secrets: secrets, Config: cfg, Log: []audit.Entry{grantA},
+				Grants: []GrantIn{{Name: "A", Expires: now.Add(30 * time.Minute)}},
+			},
+		},
+		{
+			name: "ending-in-use",
+			in: Input{
+				Now: now, Secrets: secrets, Config: cfg, Log: []audit.Entry{grantA, execA},
+				Grants: []GrantIn{{Name: "A", Expires: now.Add(3 * time.Minute)}},
+			},
+		},
+		{
+			name: "ending-idle",
+			in: Input{
+				Now: now, Secrets: secrets, Config: cfg, Log: []audit.Entry{grantA},
+				Grants: []GrantIn{{Name: "A", Expires: now.Add(3 * time.Minute)}},
+			},
+		},
+		{
+			name: "alarm-open",
+			in: Input{
+				Now: now, Secrets: secrets, Config: cfg, Log: []audit.Entry{miss1, grantAll},
+				Grants: []GrantIn{
+					{Name: "A", Expires: now.Add(40 * time.Minute)},
+					{Name: "B", Expires: now.Add(40 * time.Minute)},
+					{Name: "C", Expires: now.Add(40 * time.Minute)},
+				},
+			},
+		},
+		{
+			name: "alarm-changed-ignored",
+			in: Input{
+				Now: now, Secrets: secrets, Config: cfg, Log: []audit.Entry{grantAll},
+				Grants: []GrantIn{
+					{Name: "A", Expires: now.Add(40 * time.Minute)},
+					{Name: "B", Expires: now.Add(40 * time.Minute), Changed: true},
+					{Name: "C", Expires: now.Add(40 * time.Minute), Changed: true},
+				},
+			},
+		},
+		{
+			name: "asking",
+			in: Input{
+				Now: now, Secrets: secrets, Config: cfg,
+				Grants: []GrantIn{{Name: "A", Expires: now.Add(20 * time.Minute)}},
+				Asks:   []Ask{{Names: []string{"Z"}, Ancestry: []string{"broker", "claude"}, Deadline: now.Add(45 * time.Second)}},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			full := Build(tc.in).Lamp
+			lite := BuildLamp(tc.in)
+			if lite != full {
+				t.Fatalf("BuildLamp = %+v, Build.Lamp = %+v", lite, full)
+			}
+		})
+	}
+}
+
+func TestOlderLastUsedAndMissedReverseScan(t *testing.T) {
+	now := time.Date(2026, 12, 16, 15, 0, 0, 0, time.UTC)
+	created := now.Add(-60 * 24 * time.Hour)
+	lastOld := now.Add(-40 * 24 * time.Hour)
+	secrets := []vault.Secret{
+		{Name: "OLD_USED", Tier: vault.Private, Description: "used 40d ago", Created: created, Updated: created},
+		{Name: "RECENT_USED", Tier: vault.Private, Description: "used 2d ago", Created: created, Updated: created},
+	}
+	missOld := entry(now.Add(-25*time.Hour), audit.Request, false, "X")
+	missOld.Error, missOld.For, missOld.Reason = "request_timeout", "1h", "too old"
+	miss1 := entry(now.Add(-3*time.Hour), audit.Request, false, "X")
+	miss1.Error, miss1.For, miss1.Reason = "request_timeout", "1h", "first"
+	miss2 := entry(now.Add(-1*time.Hour), audit.Request, false, "X")
+	miss2.Error, miss2.For, miss2.Reason = "request_timeout", "30m", "latest"
+	oldExec := entry(lastOld, audit.Exec, true, "OLD_USED")
+	recentExec := entry(now.Add(-2*24*time.Hour), audit.Exec, true, "RECENT_USED")
+
+	cfg := &Config{}
+	cfg.Defaults()
+	withFull := Build(Input{
+		Now: now, Secrets: secrets, Config: cfg,
+		Log: []audit.Entry{oldExec, recentExec, missOld, miss1, miss2},
+	})
+	withPruned := Build(Input{
+		Now: now, Secrets: secrets, Config: cfg,
+		Log:           []audit.Entry{recentExec, missOld, miss1, miss2},
+		OlderLastUsed: map[string]time.Time{"OLD_USED": lastOld},
+	})
+	if len(withPruned.Missed) != 1 || withPruned.Missed[0].Retries != 1 || withPruned.Missed[0].Reason != "latest" || withPruned.Missed[0].For != "30m" {
+		t.Fatalf("missed = %+v", withPruned.Missed)
+	}
+	for i := range withFull.Vault.Rows {
+		a, b := withFull.Vault.Rows[i], withPruned.Vault.Rows[i]
+		if a.Name != b.Name || a.Runs != b.Runs || (a.LastUsed == nil) != (b.LastUsed == nil) || (a.LastUsed != nil && !a.LastUsed.Equal(*b.LastUsed)) {
+			t.Fatalf("vault row %d mismatch: full=%+v pruned=%+v", i, a, b)
+		}
+	}
+}
