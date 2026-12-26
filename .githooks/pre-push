@@ -38,7 +38,7 @@ fi
 
 platforms="$(python3 -c 'import sys, tomllib; print(" ".join(tomllib.load(open(sys.argv[1], "rb")).get("platforms", [])))' artwork/hero/suite.toml)"
 run=()
-command -v lowprio >/dev/null 2>&1 && run=(env LOWPRIO_HERE=1 lowprio)
+command -v lowprio >/dev/null 2>&1 && run=(env LOWPRIO_HERE=1 LOWPRIO_ONCE=1 lowprio)
 
 echo "pre-push: go vet and go test (linux)" >&2
 ${run[@]+"${run[@]}"} go vet ./...
