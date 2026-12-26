@@ -13,6 +13,9 @@ package keyring
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,9 +23,12 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/Lamproom/credential-broker/internal/paths"
 )
 
 // maxTTL is the longest grant the agent takes, in seconds (ten years):
@@ -32,8 +38,12 @@ const maxTTL = 10 * 365 * 24 * 3600
 // maxRequest bounds one request; a value is at most vault.MaxValue.
 const maxRequest = 1 << 20
 
+// maxResponse bounds one response from the agent, leaving room for a match
+// reply where many input digests hit multiple granted names.
+const maxResponse = 4 << 20
+
 type agentRequest struct {
-	// Op is "add", "read", "lookup", "list", or "revoke".
+	// Op is "add", "read", "lookup", "list", "revoke", "digest_key", or "match_digests".
 	Op    string `json:"op"`
 	Name  string `json:"name,omitempty"`
 	Value []byte `json:"value,omitempty"`
@@ -41,16 +51,25 @@ type agentRequest struct {
 	TTL int64 `json:"ttl,omitempty"`
 	// Version is the grant's Version, which add keeps beside the value.
 	Version string `json:"version,omitempty"`
+	// KeyID optionally identifies the match key used to compute Digests.
+	KeyID string `json:"key_id,omitempty"`
+	// Digests are hex-encoded HMAC-SHA256 digests of confusable-folded words.
+	Digests []string `json:"digests,omitempty"`
 }
 
 type agentResponse struct {
-	// Error is "not_granted", or any other failure's text.
-	Error   string       `json:"error,omitempty"`
-	Value   []byte       `json:"value,omitempty"`
-	Expires int64        `json:"expires,omitempty"`
-	Version string       `json:"version,omitempty"`
-	Live    bool         `json:"live,omitempty"`
-	Grants  []agentGrant `json:"grants,omitempty"`
+	// Error is "not_granted", "stale_key", or any other failure's text.
+	Error   string        `json:"error,omitempty"`
+	Value   []byte        `json:"value,omitempty"`
+	Expires int64         `json:"expires,omitempty"`
+	Version string        `json:"version,omitempty"`
+	Live    bool          `json:"live,omitempty"`
+	Grants  []agentGrant  `json:"grants,omitempty"`
+	Key     string        `json:"key,omitempty"`
+	KeyID   string        `json:"key_id,omitempty"`
+	MinLen  int           `json:"min_len,omitempty"`
+	Fold    string        `json:"fold,omitempty"`
+	Matches []DigestMatch `json:"matches,omitempty"`
 }
 
 type agentGrant struct {
@@ -61,12 +80,23 @@ type agentGrant struct {
 
 const notGranted = "not_granted"
 
+// matchSource supplies live grants for digest matching from an authoritative
+// store (the host kernel user keyring on Linux).
+type matchSource interface {
+	hasGrants() (bool, error)
+	forEachGrant(fn func(name string, value []byte)) error
+}
+
 // store is the agent's grants.
 type store struct {
 	mu     sync.Mutex
 	grants map[string]*held
-	// last is when the store last held a grant or answered a request.
-	last time.Time
+	// last is when the store last held a grant or answered a grant request.
+	last     time.Time
+	matchKey [matchKeyBytes]byte
+	keyID    string
+	host     matchSource
+	closed   bool
 }
 
 type held struct {
@@ -74,10 +104,46 @@ type held struct {
 	version string
 	expires time.Time
 	timer   *time.Timer
+	digests [][sha256.Size]byte
+}
+
+func newStore(host matchSource) (*store, error) {
+	s := &store{grants: map[string]*held{}, last: time.Now(), host: host}
+	if err := s.initKey(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *store) initKey() error {
+	var id [matchKeyIDBytes]byte
+	if _, err := rand.Read(s.matchKey[:]); err != nil {
+		clear(s.matchKey[:])
+		return fmt.Errorf("generate match key: %w", err)
+	}
+	if _, err := rand.Read(id[:]); err != nil {
+		clear(s.matchKey[:])
+		return fmt.Errorf("generate match key id: %w", err)
+	}
+	s.keyID = hex.EncodeToString(id[:])
+	return nil
+}
+
+func (s *store) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	for name, h := range s.grants {
+		s.drop(name, h)
+	}
+	clear(s.matchKey[:])
+	s.keyID = ""
 }
 
 func (s *store) drop(name string, h *held) {
 	clear(h.value)
+	clear(h.digests)
+	h.digests = nil
 	h.timer.Stop()
 	delete(s.grants, name)
 }
@@ -97,9 +163,12 @@ func (s *store) sweep() {
 func (s *store) handle(req agentRequest) agentResponse {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.last = time.Now()
+	if s.closed {
+		return agentResponse{Error: "grant agent shutting down"}
+	}
 	switch req.Op {
 	case "add":
+		s.last = time.Now()
 		if req.TTL < 1 || req.TTL > maxTTL {
 			return agentResponse{Error: "grant duration is out of range"}
 		}
@@ -109,7 +178,16 @@ func (s *store) handle(req agentRequest) agentResponse {
 		// Wall clock only: the monotonic reading stops while the machine
 		// sleeps, and a grant runs out on time whether it slept or not.
 		expires := time.Now().Round(0).Add(time.Duration(req.TTL) * time.Second)
-		h := &held{value: bytes.Clone(req.Value), version: req.Version, expires: expires}
+		var digests [][sha256.Size]byte
+		if s.host == nil {
+			digests = matchDigestsForValue(s.matchKey[:], req.Value)
+		}
+		h := &held{
+			value:   bytes.Clone(req.Value),
+			version: req.Version,
+			expires: expires,
+			digests: digests,
+		}
 		h.timer = time.AfterFunc(time.Until(expires), func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -120,6 +198,7 @@ func (s *store) handle(req agentRequest) agentResponse {
 		s.grants[req.Name] = h
 		return agentResponse{Expires: expires.Unix()}
 	case "read", "lookup":
+		s.last = time.Now()
 		h, ok := s.grants[req.Name]
 		if ok && h.expired() {
 			s.drop(req.Name, h)
@@ -135,6 +214,7 @@ func (s *store) handle(req agentRequest) agentResponse {
 		}
 		return res
 	case "list":
+		s.last = time.Now()
 		var res agentResponse
 		s.sweep()
 		for name, h := range s.grants {
@@ -143,18 +223,95 @@ func (s *store) handle(req agentRequest) agentResponse {
 		sort.Slice(res.Grants, func(i, j int) bool { return res.Grants[i].Name < res.Grants[j].Name })
 		return res
 	case "revoke":
+		s.last = time.Now()
 		s.sweep()
 		h, ok := s.grants[req.Name]
 		if ok {
 			s.drop(req.Name, h)
 		}
 		return agentResponse{Live: ok}
+	case "digest_key":
+		// Do not bump s.last: read-only polling must not pin an empty agent alive.
+		s.sweep()
+		live := len(s.grants) > 0
+		if s.host != nil {
+			var err error
+			live, err = s.host.hasGrants()
+			if err != nil {
+				return agentResponse{Error: err.Error()}
+			}
+		}
+		return agentResponse{
+			Key:    hex.EncodeToString(s.matchKey[:]),
+			KeyID:  s.keyID,
+			MinLen: MatchMinLen,
+			Fold:   MatchFoldVersion,
+			Live:   live,
+		}
+	case "match_digests":
+		// Do not bump s.last: read-only polling must not pin an empty agent alive.
+		if req.KeyID != "" && req.KeyID != s.keyID {
+			return agentResponse{Error: staleKey}
+		}
+		if len(req.Digests) > MaxMatchDigests {
+			return agentResponse{Error: fmt.Sprintf("too many digests (max %d)", MaxMatchDigests)}
+		}
+		decoded := make([][sha256.Size]byte, len(req.Digests))
+		for i, d := range req.Digests {
+			if len(d) != 2*sha256.Size {
+				return agentResponse{Error: fmt.Sprintf("invalid digest at index %d", i)}
+			}
+			if n, err := hex.Decode(decoded[i][:], []byte(d)); err != nil || n != sha256.Size {
+				return agentResponse{Error: fmt.Sprintf("invalid digest at index %d", i)}
+			}
+		}
+		s.sweep()
+		if len(decoded) == 0 {
+			return agentResponse{}
+		}
+		byDigest := map[[sha256.Size]byte][]string{}
+		if s.host != nil {
+			if err := s.host.forEachGrant(func(name string, value []byte) {
+				ds := matchDigestsForValue(s.matchKey[:], value)
+				for _, d := range ds {
+					byDigest[d] = append(byDigest[d], name)
+				}
+				clear(ds)
+			}); err != nil {
+				clear(byDigest)
+				return agentResponse{Error: err.Error()}
+			}
+		} else {
+			if len(s.grants) == 0 {
+				return agentResponse{}
+			}
+			for name, h := range s.grants {
+				for _, d := range h.digests {
+					byDigest[d] = append(byDigest[d], name)
+				}
+			}
+		}
+		if len(byDigest) == 0 {
+			return agentResponse{}
+		}
+		for d, names := range byDigest {
+			sort.Strings(names)
+			byDigest[d] = slices.Compact(names)
+		}
+		var matches []DigestMatch
+		for i, d := range decoded {
+			if names, ok := byDigest[d]; ok {
+				matches = append(matches, DigestMatch{Index: i, Names: slices.Clone(names)})
+			}
+		}
+		clear(byDigest)
+		return agentResponse{Matches: matches}
 	}
 	return agentResponse{Error: fmt.Sprintf("unknown op %q", req.Op)}
 }
 
 // idleFor reports how long the store has been empty and unasked, or 0
-// while it holds grants.
+// while it holds grants (or while the host store holds live grants or errors).
 func (s *store) idleFor() time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -162,13 +319,36 @@ func (s *store) idleFor() time.Duration {
 	if len(s.grants) > 0 {
 		return 0
 	}
+	if s.host != nil {
+		if live, err := s.host.hasGrants(); err != nil || live {
+			return 0
+		}
+	}
 	return time.Since(s.last)
 }
 
 // Serve answers grant requests on ln, from processes of this user only,
 // until it has held no grants for idle. Grants live only in its memory.
 func Serve(ln net.Listener, idle time.Duration) error {
-	s := &store{grants: map[string]*held{}, last: time.Now()}
+	return serve(ln, idle, nil)
+}
+
+// ServeFor serves grant requests on ln like Serve, and on a Linux host matches
+// digests against the vault's live kernel user keyring grants.
+func ServeFor(ln net.Listener, idle time.Duration, p paths.Paths) error {
+	host, err := hostMatchSource(p)
+	if err != nil {
+		return err
+	}
+	return serve(ln, idle, host)
+}
+
+func serve(ln net.Listener, idle time.Duration, host matchSource) error {
+	s, err := newStore(host)
+	if err != nil {
+		return err
+	}
+	defer s.close()
 	done := make(chan struct{})
 	go func() {
 		t := time.NewTicker(idle / 4)
@@ -221,17 +401,17 @@ type Client struct {
 	Start  func() error
 }
 
-// errNoAgent means nothing listens on the socket: no grants exist.
-var errNoAgent = errors.New("no grant agent running")
+// ErrNoAgent means nothing listens on the grant agent socket.
+var ErrNoAgent = errors.New("no grant agent running")
 
 func (c *Client) do(req agentRequest, start bool) (agentResponse, error) {
 	conn, err := c.dial()
-	if errors.Is(err, errNoAgent) && start && c.Start != nil {
+	if errors.Is(err, ErrNoAgent) && start && c.Start != nil {
 		if err = c.Start(); err != nil {
 			return agentResponse{}, fmt.Errorf("start grant agent: %w", err)
 		}
 		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(25 * time.Millisecond) {
-			if conn, err = c.dial(); err == nil || !errors.Is(err, errNoAgent) || time.Now().After(deadline) {
+			if conn, err = c.dial(); err == nil || !errors.Is(err, ErrNoAgent) || time.Now().After(deadline) {
 				break
 			}
 		}
@@ -245,7 +425,7 @@ func (c *Client) do(req agentRequest, start bool) (agentResponse, error) {
 		return agentResponse{}, err
 	}
 	var res agentResponse
-	if err := json.NewDecoder(io.LimitReader(conn, maxRequest)).Decode(&res); err != nil {
+	if err := json.NewDecoder(io.LimitReader(conn, maxResponse)).Decode(&res); err != nil {
 		return agentResponse{}, fmt.Errorf("grant agent: %w", err)
 	}
 	return res, nil
@@ -254,11 +434,11 @@ func (c *Client) do(req agentRequest, start bool) (agentResponse, error) {
 func (c *Client) dial() (net.Conn, error) {
 	// A missing socket, or a stale one nobody listens on, means no agent.
 	if _, err := os.Stat(c.Socket); errors.Is(err, os.ErrNotExist) {
-		return nil, errNoAgent
+		return nil, ErrNoAgent
 	}
 	conn, err := net.DialTimeout("unix", c.Socket, 2*time.Second)
 	if err != nil && (errors.Is(err, os.ErrNotExist) || refused(err)) {
-		return nil, errNoAgent
+		return nil, ErrNoAgent
 	}
 	if err != nil {
 		return nil, err
@@ -278,6 +458,8 @@ func (res agentResponse) err() error {
 		return nil
 	case notGranted:
 		return ErrNotGranted
+	case staleKey:
+		return ErrStaleKey
 	}
 	return errors.New("grant agent: " + res.Error)
 }
@@ -303,7 +485,7 @@ func (c *Client) Add(name string, value []byte, version string, ttl time.Duratio
 // Read returns name's granted value, or ErrNotGranted.
 func (c *Client) Read(name string) ([]byte, error) {
 	res, err := c.do(agentRequest{Op: "read", Name: name}, false)
-	if errors.Is(err, errNoAgent) {
+	if errors.Is(err, ErrNoAgent) {
 		return nil, ErrNotGranted
 	}
 	if err != nil {
@@ -315,7 +497,7 @@ func (c *Client) Read(name string) ([]byte, error) {
 // Lookup returns name's live grant, or ErrNotGranted.
 func (c *Client) Lookup(name string) (Grant, error) {
 	res, err := c.do(agentRequest{Op: "lookup", Name: name}, false)
-	if errors.Is(err, errNoAgent) {
+	if errors.Is(err, ErrNoAgent) {
 		return Grant{}, ErrNotGranted
 	}
 	if err == nil {
@@ -330,7 +512,7 @@ func (c *Client) Lookup(name string) (Grant, error) {
 // List returns every live grant, sorted by name.
 func (c *Client) List() ([]Grant, error) {
 	res, err := c.do(agentRequest{Op: "list"}, false)
-	if errors.Is(err, errNoAgent) {
+	if errors.Is(err, ErrNoAgent) {
 		return nil, nil
 	}
 	if err == nil {
@@ -352,13 +534,53 @@ func (c *Client) Held() ([]Grant, error) { return c.List() }
 // Revoke drops name's grant and reports whether it was live.
 func (c *Client) Revoke(name string) (bool, error) {
 	res, err := c.do(agentRequest{Op: "revoke", Name: name}, false)
-	if errors.Is(err, errNoAgent) {
+	if errors.Is(err, ErrNoAgent) {
 		return false, nil
 	}
 	if err == nil {
 		err = res.err()
 	}
 	return res.Live, err
+}
+
+// DigestKey returns the running grant agent's ephemeral HMAC key and matching
+// parameters, or ErrNoAgent when no agent runs so callers can tell "unknown"
+// from "nothing granted".
+func (c *Client) DigestKey() (MatchKeyInfo, error) {
+	res, err := c.do(agentRequest{Op: "digest_key"}, false)
+	if err == nil {
+		err = res.err()
+	}
+	if err != nil {
+		return MatchKeyInfo{}, err
+	}
+	key, err := hex.DecodeString(res.Key)
+	if err != nil || len(key) != matchKeyBytes || res.KeyID == "" || res.MinLen <= 0 || res.Fold == "" {
+		return MatchKeyInfo{}, errors.New("grant agent: malformed digest_key response")
+	}
+	return MatchKeyInfo{
+		Key:    key,
+		KeyID:  res.KeyID,
+		MinLen: res.MinLen,
+		Fold:   res.Fold,
+		Live:   res.Live,
+	}, nil
+}
+
+// MatchDigests checks hex-encoded HMAC-SHA256 digests against the running
+// grant agent's live grants (or the host kernel keyring on Linux), returning
+// matching indexes and sorted secret names. keyID is optional; when non-empty
+// and mismatched after a restart, it returns ErrStaleKey. When no agent runs,
+// it returns ErrNoAgent.
+func (c *Client) MatchDigests(keyID string, digests []string) ([]DigestMatch, error) {
+	res, err := c.do(agentRequest{Op: "match_digests", KeyID: keyID, Digests: digests}, false)
+	if err == nil {
+		err = res.err()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return res.Matches, nil
 }
 
 // AgentCommand is how Start launches the agent: this executable's grantd.

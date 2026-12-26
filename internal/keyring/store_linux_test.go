@@ -229,3 +229,137 @@ func TestNamespace(t *testing.T) {
 		t.Fatalf("BROKER_HOME namespaces %q and %q, want two different ones", namespace(a), namespace(b))
 	}
 }
+
+// On a Linux host, digest matching reads live grants from the kernel user
+// keyring (covering grants older than grantd and ignoring sandbox tampering
+// against grantd's in-memory store), and grantd stays up while the kernel
+// holds grants.
+func TestServeHostKernelMatch(t *testing.T) {
+	kern := testKeyring(t)
+	if _, err := kern.Add("HOST_SECRET", []byte("HostReal_0l|rn"), "v1", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = kern.Revoke("HOST_SECRET") })
+
+	sock := filepath.Join(t.TempDir(), "g.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- serve(ln, 400*time.Millisecond, kern) }()
+	t.Cleanup(func() { ln.Close() })
+
+	c := &Client{Socket: sock}
+	// Simulate a sandbox planting a fake grant, overwriting HOST_SECRET, and
+	// revoking HOST_SECRET on grantd.sock.
+	if _, err := c.Add("PLANTED", []byte("PlantedFake1"), "v1", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Add("HOST_SECRET", []byte("TamperedVal1"), "v1", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Revoke("HOST_SECRET"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Revoke("PLANTED"); err != nil {
+		t.Fatal(err)
+	}
+	// Wait past idle: grantd must stay alive while HOST_SECRET is in the kernel.
+	select {
+	case err := <-done:
+		t.Fatalf("host grantd exited while kernel held a grant: %v", err)
+	case <-time.After(650 * time.Millisecond):
+	}
+	// Re-plant to ensure matching ignores grantd's in-memory store.
+	if _, err := c.Add("PLANTED", []byte("PlantedFake1"), "v1", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Add("HOST_SECRET", []byte("TamperedVal1"), "v1", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := c.DigestKey()
+	if err != nil || !info.Live {
+		t.Fatalf("DigestKey = %+v, %v; want live", info, err)
+	}
+	realDigest, _ := MatchDigest(info.Key, []byte("HostRea|_O11m"))
+	plantedDigest, _ := MatchDigest(info.Key, []byte("PlantedFake1"))
+	tamperedDigest, _ := MatchDigest(info.Key, []byte("TamperedVal1"))
+	matches, err := c.MatchDigests(info.KeyID, []string{realDigest, plantedDigest, tamperedDigest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 1 || matches[0].Index != 0 || len(matches[0].Names) != 1 || matches[0].Names[0] != "HOST_SECRET" {
+		t.Fatalf("MatchDigests = %+v, want only index 0 HOST_SECRET", matches)
+	}
+
+	if _, err := c.Revoke("PLANTED"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Revoke("HOST_SECRET"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kern.Revoke("HOST_SECRET"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("host grantd did not exit after kernel grant was revoked")
+	}
+}
+
+// TestServeForHostWiring exercises ServeFor -> hostMatchSource(p) -> namespace(p)
+// with sandboxed() forced false inside the isolated test user namespace.
+func TestServeForHostWiring(t *testing.T) {
+	keyringtest.Require(t)
+	t.Setenv("BROKER_HOME", t.TempDir())
+	orig := sandboxed
+	sandboxed = func() bool { return false }
+	t.Cleanup(func() { sandboxed = orig })
+
+	p, err := paths.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kern, err := openKernel(namespace(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kern.Add("HOST_WIRE", []byte("HostWire_01|rn"), "v1", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = kern.Revoke("HOST_WIRE") })
+
+	sock := filepath.Join(t.TempDir(), "g.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- ServeFor(ln, time.Minute, p) }()
+	t.Cleanup(func() {
+		ln.Close()
+		if err := <-done; err != nil {
+			t.Errorf("ServeFor: %v", err)
+		}
+	})
+
+	c := &Client{Socket: sock}
+	info, err := c.DigestKey()
+	if err != nil || !info.Live {
+		t.Fatalf("DigestKey = %+v, %v; want live", info, err)
+	}
+	d, _ := MatchDigest(info.Key, []byte("HostWire_OIlm"))
+	matches, err := c.MatchDigests("", []string{d})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 1 || matches[0].Index != 0 || len(matches[0].Names) != 1 || matches[0].Names[0] != "HOST_WIRE" {
+		t.Fatalf("MatchDigests = %+v, want index 0 HOST_WIRE", matches)
+	}
+}

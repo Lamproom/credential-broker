@@ -86,7 +86,10 @@ func TestAgentExpiry(t *testing.T) {
 // A grant whose time passed while the machine slept is gone, though its
 // timer has not fired.
 func TestAgentExpiryIgnoresTimers(t *testing.T) {
-	s := &store{grants: map[string]*held{}}
+	s, err := newStore(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	s.handle(agentRequest{Op: "add", Name: "API_TOKEN", Value: []byte("v"), TTL: 3600})
 	h := s.grants["API_TOKEN"]
 	if h.expires != h.expires.Round(0) {

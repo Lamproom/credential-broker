@@ -65,7 +65,7 @@ func newGrantdCmd() *cobra.Command {
 					ln.Close()
 				}
 			}()
-			return keyring.Serve(ln, grantdIdle)
+			return keyring.ServeFor(ln, grantdIdle, p)
 		},
 	}
 }

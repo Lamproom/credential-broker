@@ -110,7 +110,7 @@ func (k *Keyring) Add(name string, value []byte, version string, ttl time.Durati
 		return time.Time{}, err
 	}
 	if _, err := k.agent.Add(name, value, version, ttl); err != nil {
-		if k.agent.Start == nil && errors.Is(err, errNoAgent) {
+		if k.agent.Start == nil && errors.Is(err, ErrNoAgent) {
 			return expires, nil
 		}
 		_, _ = k.kernel.Revoke(name)

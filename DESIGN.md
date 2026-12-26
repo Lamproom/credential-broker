@@ -215,13 +215,60 @@ Linux runs the same agent beside the kernel keyring, for sandboxes:
   listens on `run/grantd.sock` with umask 077. A runtime directory too deep
   for sun_path (104 bytes) gets `$TMPDIR/broker-<hash>.sock` instead.
 - One JSON request and response per connection (`add`, `read`, `lookup`,
-  `list`, `revoke`). It answers only its own user, as the kernel keyring
+  `list`, `revoke`, `digest_key`, `match_digests`). It answers only its own user, as the kernel keyring
   does (any process of that user can read a grant): by uid
   (`LOCAL_PEERCRED`) on macOS, and on Windows by the token SID of the
   peer's process (`SIO_AF_UNIX_GETPEERPID`). On Windows the socket file
   also inherits the profile directory's ACL, and the lock file is opened
   with delete sharing so a running agent never blocks removing its
   directory.
+- Digest matching lets callers such as screenshot redaction check OCR words
+  against live grants without seeing secret values or sending raw screen text:
+  - `{"op":"digest_key"}` returns
+    `{"key":"<64 hex>","key_id":"<32 hex>","min_len":8,"fold":"v1","live":true}`
+    (`live` omitted when no grants are held). The 32-byte key and 16-byte
+    `key_id` come from `crypto/rand` when `grantd` starts, stay in memory
+    only, and are zeroed on exit.
+  - `{"op":"match_digests","digests":["<64 hex>",...]}` (with optional
+    `"key_id":"<id>"`) returns
+    `{"matches":[{"index":N,"names":["SECRET",...]}]}` (in input index order,
+    names sorted alphabetically and deduplicated; at most 4096 digests per
+    request). When `key_id` is supplied and no longer matches after `grantd`
+    restarts, the agent returns `{"error":"stale_key"}`. One-shot callers
+    that fetch `digest_key` and immediately call `match_digests` may omit
+    `key_id`. Malformed or oversized digest lists fail even when no grants
+    are held.
+  - Digest formula: lowercase hex of `HMAC-SHA256(hex_decode(key), fold_v1(word))`,
+    where `key` is decoded from the 64-char hex string into 32 raw bytes.
+    Folding `v1` is a single-pass left-to-right byte mapping (`O`->`0`,
+    `I`/`l`/`|`->`1`, `rn`->`m`, other bytes unchanged). Values and pieces
+    shorter than 8 folded bytes (`MatchMinLen = 8`) are skipped.
+    Worked vector: for `key = 0x42` repeated 32 times, secret `0lm_custom`
+    and OCR word `O1rn_custom` both fold to `01m_custom`, giving
+    `97e83addde249096ecd5ed62a0cf10986364853233b6c2c8534831b0f858b465`.
+  - Both the whole secret value and each whitespace-separated piece meeting
+    the 8-byte folded floor are matched, so trailing newlines, `Bearer`
+    tokens, multi-word passphrases, and PEM key lines match single OCR words.
+    Arbitrary non-whitespace substrings and secrets split across line wraps
+    are not matched. Callers that strip punctuation or split words should
+    also submit the untrimmed word so secrets ending in punctuation still
+    match.
+  - Store scope and threat model: only unexpired grants are matched (never
+    ungranted disk secrets, never public secrets; changed grants remain
+    matched until they expire or are revoked). On a Linux host, `grantd`
+    matches against this vault's live kernel user keyring, so grants made
+    before an agent restart still match and sandbox writes or revokes on
+    `grantd.sock` cannot suppress host grants or plant false redactions;
+    `grantd` also stays up while the host kernel keyring holds live grants.
+    If `grantd` was killed and no newer grant has restarted it, its socket
+    is absent (`ErrNoAgent` in Go; `ENOENT`/`ECONNREFUSED` on the socket),
+    which callers distinguish from zero matches. Off Linux and inside
+    sandboxes, `grantd` is the sole store, so match results are best effort
+    and any same-user process reaching `grantd.sock` can alter grants.
+    `digest_key` and `match_digests` grant no privilege beyond `read` and
+    never bump the agent's idle timer, so read-only polling cannot pin an
+    empty agent alive. The 8-byte folded floor and ephemeral key bound
+    short-value guessing and confusable false positives.
 - Clients check in turn that the agent is their own user's, except on
   Windows, where the agent lets nobody query its token.
 - Each grant has a timer for its exact TTL; at expiry the value is zeroed
