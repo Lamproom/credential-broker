@@ -559,8 +559,8 @@ linger = "10m"               # how long the hidden panel stays loaded
 keep_missed = "24h"
 
 [lock]
-on_screen_lock = "keep"      # keep | revoke: drop every grant when hyprlock starts
-lockers = ["hyprlock", "swaylock", "gtklock", "waylock", "i3lock", "slock"]  # the lockers watched for
+on_screen_lock = "keep"      # keep | revoke: drop every grant when a locker starts
+lockers = ["layover-lock", "hyprlock", "swaylock", "gtklock", "waylock", "i3lock", "slock"]  # the lockers watched for
 night_after = "01:00"        # the lamp goes amber if anything is live after this
 night_until = "06:00"
 

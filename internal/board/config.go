@@ -158,7 +158,7 @@ func (c *Config) Defaults() {
 		c.Lock.OnScreenLock = "keep"
 	}
 	if len(c.Lock.Lockers) == 0 {
-		c.Lock.Lockers = []string{"hyprlock", "swaylock", "gtklock", "waylock", "i3lock", "slock"}
+		c.Lock.Lockers = []string{"layover-lock", "hyprlock", "swaylock", "gtklock", "waylock", "i3lock", "slock"}
 	}
 	if c.Lock.NightUntil == "" {
 		c.Lock.NightUntil = "06:00"

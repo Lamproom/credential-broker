@@ -37,6 +37,9 @@ func TestLoadConfig(t *testing.T) {
 	if c.Bar.Glyphs != "nerd" || c.Lock.OnScreenLock != "keep" || c.Vault.StaleAfter.D() != 14*24*time.Hour {
 		t.Fatalf("defaults: %+v", c)
 	}
+	if got := strings.Join(c.Lock.Lockers, " "); got != "layover-lock hyprlock swaylock gtklock waylock i3lock slock" {
+		t.Fatalf("default lockers: %s", got)
+	}
 
 	file := filepath.Join(dir, "board.toml")
 	os.WriteFile(file, []byte(`

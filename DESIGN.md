@@ -350,7 +350,7 @@ Pieces:
   snapshot and prints `{"text","class","alt","tooltip","percentage"}` when it
   changed (and at least once a minute). The parsed log is cached by size and
   mtime. With `lock.on_screen_lock = "revoke"` it watches for a screen
-  locker process (`lock.lockers`, hyprlock by default) and on the edge into
+  locker process (`lock.lockers`, layover-lock, hyprlock and other common lockers by default) and on the edge into
   locked runs `broker revoke --all` and writes `board-locked.json`, which
   keeps the lamp at `locked` until the next grant.
 - `broker board` asks Hyprland where the click is (`j/cursorpos`,
