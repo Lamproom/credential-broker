@@ -111,6 +111,73 @@ func TestComputeAnchor(t *testing.T) {
 	if a.Monitor != "DP-2" || !a.Center {
 		t.Fatalf("center: %+v", a)
 	}
+	gantryLayers := `{"DP-3":{"levels":{"2":[{"x":0,"y":0,"w":2560,"h":40,"namespace":"gantry"}]}}}`
+	a, err = ComputeAnchor([]byte(`{"x":100,"y":10}`), []byte(monitors), []byte(gantryLayers), "waybar", false)
+	if err != nil || a.Edge != "top" {
+		t.Fatalf("gantry namespace match: %+v err=%v", a, err)
+	}
+}
+
+func TestHandoffAndNiriAnchor(t *testing.T) {
+	raw := `{"monitor":"DP-3","edge":"bottom","x":1891.0,"y":1415.0,"width":2560.0,"height":1440.0,"reserved":[0,0,0,44],"center":false,"inset":6.0}`
+	a, ok := parseHandoffEnv(raw, false)
+	if !ok || a.Monitor != "DP-3" || a.Edge != "bottom" || a.X != 1891 || a.Inset != 6 {
+		t.Fatalf("parseHandoffEnv: %+v ok=%v", a, ok)
+	}
+	a, ok = parseHandoffEnv(raw, true)
+	if !ok || !a.Center || a.Inset != 6 {
+		t.Fatalf("parseHandoffEnv center: %+v ok=%v", a, ok)
+	}
+	if _, ok := parseHandoffEnv("not json", false); ok {
+		t.Fatal("parseHandoffEnv accepted invalid json")
+	}
+	if _, ok := parseHandoffEnv("{}", false); ok {
+		t.Fatal("parseHandoffEnv accepted empty object")
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bar-click.json")
+	now := time.UnixMilli(10000)
+	os.WriteFile(path, []byte(`{"ts_ms":9500,"bar":"gantry","anchor":`+raw+`}`), 0o600)
+	if got, ok := readHandoffFile(path, now, handoffTTL, false); !ok || got.X != 1891 || got.Inset != 6 {
+		t.Fatalf("fresh file: %+v ok=%v", got, ok)
+	}
+	if got, ok := readHandoffFile(path, now, handoffTTL, true); !ok || !got.Center {
+		t.Fatalf("fresh file center: %+v ok=%v", got, ok)
+	}
+	os.WriteFile(path, []byte(`{"ts_ms":8000,"bar":"gantry","anchor":`+raw+`}`), 0o600)
+	if _, ok := readHandoffFile(path, now, handoffTTL, false); ok {
+		t.Fatal("stale file accepted")
+	}
+	os.WriteFile(path, []byte(`{"ts_ms":12000,"bar":"gantry","anchor":`+raw+`}`), 0o600)
+	if _, ok := readHandoffFile(path, now, handoffTTL, false); ok {
+		t.Fatal("far-future file accepted")
+	}
+
+	na, err := ComputeNiriAnchor([]byte(`{"Ok":{"FocusedOutput":{"name":"DP-3","logical":{"width":2560,"height":1440}}}}`), false)
+	if err != nil || na.Monitor != "DP-3" || !na.Center || na.Width != 2560 || na.Height != 1440 || na.X != 1280 || na.Y != 720 {
+		t.Fatalf("ComputeNiriAnchor: %+v err=%v", na, err)
+	}
+	for _, bad := range []string{
+		`{"Err":"bad request"}`,
+		`{"Ok":{"FocusedOutput":null}}`,
+		`{"Ok":{"FocusedOutput":{"name":"DP-3","logical":null}}}`,
+	} {
+		if _, err := ComputeNiriAnchor([]byte(bad), false); err == nil {
+			t.Errorf("ComputeNiriAnchor accepted %s", bad)
+		}
+	}
+
+	t.Setenv("BAR_ANCHOR_JSON", raw)
+	t.Setenv("BAR_ANCHOR_RUNTIME_DIR", dir)
+	t.Setenv("NIRI_SOCKET", filepath.Join(dir, "missing.sock"))
+	t.Setenv("HYPRLAND_INSTANCE_SIGNATURE", "")
+	if got, ok := ResolveAnchor("waybar", false); !ok || got.Center || got.X != 1891 || got.Inset != 6 {
+		t.Fatalf("ResolveAnchor handoff: %+v ok=%v", got, ok)
+	}
+	if got, ok := ResolveAnchor("waybar", true); !ok || !got.Center {
+		t.Fatalf("ResolveAnchor center: %+v ok=%v", got, ok)
+	}
 }
 
 func TestDrawerFont(t *testing.T) {

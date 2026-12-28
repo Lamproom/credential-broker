@@ -1,13 +1,21 @@
 package board
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+)
+
+const (
+	handoffEnvAnchor   = "BAR_ANCHOR_JSON"
+	handoffTTL         = 1500 * time.Millisecond
+	gantryBarNamespace = "gantry"
 )
 
 // Anchor is where the panel opens from: the monitor and bar edge of the
@@ -21,6 +29,173 @@ type Anchor struct {
 	Height   float64    `json:"height"`
 	Reserved [4]float64 `json:"reserved"`
 	Center   bool       `json:"center"`
+	Inset    float64    `json:"inset,omitempty"`
+}
+
+type clickRecord struct {
+	TsMs   uint64 `json:"ts_ms"`
+	Bar    string `json:"bar"`
+	Anchor Anchor `json:"anchor"`
+}
+
+func parseHandoffEnv(raw string, center bool) (Anchor, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return Anchor{}, false
+	}
+	var a Anchor
+	if err := json.Unmarshal([]byte(trimmed), &a); err != nil {
+		return Anchor{}, false
+	}
+	if a.Edge == "" && a.Monitor == "" && a.Width <= 0 {
+		return Anchor{}, false
+	}
+	if center {
+		a.Center = true
+	}
+	return a, true
+}
+
+func handoffClickPath() string {
+	if dir := strings.TrimSpace(os.Getenv("BAR_ANCHOR_RUNTIME_DIR")); dir != "" {
+		return filepath.Join(dir, "bar-click.json")
+	}
+	if rt := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); rt != "" {
+		return filepath.Join(rt, "bar-anchor", "bar-click.json")
+	}
+	return ""
+}
+
+func readHandoffFile(path string, now time.Time, ttl time.Duration, center bool) (Anchor, bool) {
+	if path == "" {
+		return Anchor{}, false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return Anchor{}, false
+	}
+	var rec clickRecord
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return Anchor{}, false
+	}
+	nowMs := uint64(now.UnixMilli())
+	ttlMs := uint64(ttl.Milliseconds())
+	if (nowMs > rec.TsMs && nowMs-rec.TsMs > ttlMs) || (rec.TsMs > nowMs && rec.TsMs-nowMs > ttlMs) {
+		return Anchor{}, false
+	}
+	if center {
+		rec.Anchor.Center = true
+	}
+	return rec.Anchor, true
+}
+
+func handoffAnchor(center bool) (Anchor, bool) {
+	if a, ok := parseHandoffEnv(os.Getenv(handoffEnvAnchor), center); ok {
+		return a, true
+	}
+	return readHandoffFile(handoffClickPath(), time.Now(), handoffTTL, center)
+}
+
+func niriSocket() string {
+	sock := strings.TrimSpace(os.Getenv("NIRI_SOCKET"))
+	if sock == "" {
+		return ""
+	}
+	if _, err := os.Stat(sock); err != nil {
+		return ""
+	}
+	return sock
+}
+
+func niriQuery(sock, req string) ([]byte, error) {
+	conn, err := net.DialTimeout("unix", sock, 500*time.Millisecond)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(800 * time.Millisecond))
+	if _, err := conn.Write([]byte(`"` + req + "\"\n")); err != nil {
+		return nil, err
+	}
+	return bufio.NewReader(io.LimitReader(conn, 1<<20)).ReadBytes('\n')
+}
+
+// ComputeNiriAnchor builds a centered anchor on the focused Niri output.
+// Niri IPC does not expose cursor coordinates; click-anchored launches come
+// through the bar-anchor handoff instead.
+func ComputeNiriAnchor(focusedJSON []byte, center bool) (Anchor, error) {
+	var reply struct {
+		Ok *struct {
+			FocusedOutput *struct {
+				Name    string `json:"name"`
+				Logical *struct {
+					Width  float64 `json:"width"`
+					Height float64 `json:"height"`
+				} `json:"logical"`
+			} `json:"FocusedOutput"`
+		} `json:"Ok"`
+		Err json.RawMessage `json:"Err"`
+	}
+	if err := json.Unmarshal(focusedJSON, &reply); err != nil {
+		return Anchor{}, err
+	}
+	if len(reply.Err) > 0 {
+		return Anchor{}, errors.New("niri: " + string(reply.Err))
+	}
+	if reply.Ok == nil || reply.Ok.FocusedOutput == nil {
+		return Anchor{}, errors.New("no focused output")
+	}
+	out := reply.Ok.FocusedOutput
+	if out.Logical == nil {
+		return Anchor{}, errors.New(out.Name + " is off")
+	}
+	w, h := out.Logical.Width, out.Logical.Height
+	_ = center
+	return Anchor{
+		Monitor: out.Name,
+		Edge:    "bottom",
+		X:       w / 2,
+		Y:       h / 2,
+		Width:   w,
+		Height:  h,
+		Center:  true,
+	}, nil
+}
+
+// NiriAnchor queries Niri's IPC socket for the focused output.
+func NiriAnchor(center bool) (Anchor, bool) {
+	sock := niriSocket()
+	if sock == "" {
+		return Anchor{}, false
+	}
+	focused, err := niriQuery(sock, "FocusedOutput")
+	if err != nil {
+		return Anchor{}, false
+	}
+	a, err := ComputeNiriAnchor(focused, center)
+	return a, err == nil
+}
+
+// ResolveAnchor returns the anchor for opening Signal Box: bar-anchor click
+// handoff when not centered, then Niri focused output, then Hyprland. When
+// center is requested and no compositor answers, it returns a bare centered
+// anchor so any previously cached icon anchor is overridden.
+func ResolveAnchor(ns string, center bool) (Anchor, bool) {
+	if !center {
+		if a, ok := handoffAnchor(false); ok {
+			return a, true
+		}
+	}
+	if a, ok := NiriAnchor(center); ok {
+		return a, true
+	}
+	if a, ok := HyprAnchor(ns, center); ok {
+		return a, true
+	}
+	if center {
+		return Anchor{Center: true}, true
+	}
+	return Anchor{}, false
 }
 
 // hyprSocket is Hyprland's request socket, or "" outside Hyprland.
@@ -170,7 +345,7 @@ func ComputeAnchor(cursorJSON, monitorsJSON, layersJSON []byte, ns string, cente
 	if ml, ok := layers[m.Name]; ok {
 		for _, level := range ml.Levels {
 			for _, l := range level {
-				if l.Namespace != ns {
+				if l.Namespace != ns && !(ns == "waybar" && l.Namespace == gantryBarNamespace) {
 					continue
 				}
 				bx, by := l.X-m.X, l.Y-m.Y

@@ -803,8 +803,8 @@ func newBoardCmd() *cobra.Command {
 		Short: "Open or close the Signal Box panel from the bar icon",
 		Long: "board toggles Signal Box, the panel behind the lamp in your bar: what is\n" +
 			"live, the requests open or missed, the day's activity, and the vault's\n" +
-			"loose ends. On Hyprland it springs out of the icon you clicked; elsewhere\n" +
-			"it opens centered. --json prints what it shows instead, for scripts.\n" +
+			"loose ends. When opened from Gantry or Hyprland it springs out of the icon you clicked;\n" +
+			"elsewhere it opens centered. --json prints what it shows instead, for scripts.\n" +
 			"Settings are in board.toml beside config.json.",
 		GroupID: groupHuman,
 		Args:    usageArgs(cobra.NoArgs),
@@ -833,7 +833,7 @@ func newBoardCmd() *cobra.Command {
 				return agenterr.New(agenterr.Usage, "%v", err)
 			}
 			req := boardRequest{Cmd: "toggle", Tab: tab}
-			if a, ok := board.HyprAnchor(cfg.Board.Namespace, center); ok {
+			if a, ok := board.ResolveAnchor(cfg.Board.Namespace, center); ok {
 				req.Anchor = &a
 			}
 			if _, err := boardCall(p.BoardSocket(), req); err == nil {

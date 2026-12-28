@@ -288,23 +288,26 @@
     const p = $("panel");
     const sw = window.innerWidth, sh = window.innerHeight;
     const f = drawerCfg.scale_factor || 1;
-    const pw = Math.min(effectiveWidth(460), sw - 2 * SIDE);
-    const ph = Math.min(Math.round(640 * Math.max(1, f)), sh - 2 * GAP);
+    const a = anchor;
+    const inset = (!a || a.center) ? 0 : Math.max(0, Number(a.inset) || 0);
+    const side = a && !a.center && (a.edge === "left" || a.edge === "right");
+    const pw = Math.min(effectiveWidth(460), side ? sw - inset - 2 * Math.max(GAP, SIDE) : sw - 2 * SIDE);
+    const ph = Math.min(Math.round(640 * Math.max(1, f)), side ? sh - 2 * GAP : sh - inset - 2 * GAP);
     p.style.width = pw + "px"; p.style.height = ph + "px";
     const cx = (x) => Math.min(Math.max(x, SIDE), Math.max(SIDE, sw - pw - SIDE));
     const cy = (y) => Math.min(Math.max(y, GAP), Math.max(GAP, sh - ph - GAP));
     let x, y, ox, oy;
-    const a = anchor;
     if (!a || a.center) {
       x = (sw - pw) / 2; y = Math.max(GAP, (sh - ph) / 2 * 0.85); ox = pw / 2; oy = ph / 2;
     } else {
       const res = a.reserved || [0, 0, 0, 0];
       const lx = a.x - res[0], ly = a.y - res[1];
+      const off = GAP + inset;
       switch (a.edge) {
-        case "top": x = cx(lx - pw / 2); y = GAP; ox = Math.min(Math.max(lx - x, 0), pw); oy = -GAP; break;
-        case "left": y = cy(ly - ph / 2); x = GAP; ox = -GAP; oy = Math.min(Math.max(ly - y, 0), ph); break;
-        case "right": y = cy(ly - ph / 2); x = sw - GAP - pw; ox = pw + GAP; oy = Math.min(Math.max(ly - y, 0), ph); break;
-        default: x = cx(lx - pw / 2); y = sh - GAP - ph; ox = Math.min(Math.max(lx - x, 0), pw); oy = ph + GAP;
+        case "top": x = cx(lx - pw / 2); y = off; ox = Math.min(Math.max(lx - x, 0), pw); oy = -off; break;
+        case "left": y = cy(ly - ph / 2); x = off; ox = -off; oy = Math.min(Math.max(ly - y, 0), ph); break;
+        case "right": y = cy(ly - ph / 2); x = sw - off - pw; ox = pw + off; oy = Math.min(Math.max(ly - y, 0), ph); break;
+        default: x = cx(lx - pw / 2); y = sh - off - ph; ox = Math.min(Math.max(lx - x, 0), pw); oy = ph + off;
       }
     }
     p.style.left = x + "px"; p.style.top = y + "px";
