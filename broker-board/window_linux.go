@@ -16,10 +16,19 @@ import (
 )
 
 func platformInit() {
-	// WebKit's DMA-BUF renderer trips a Wayland protocol error on NVIDIA
-	// with explicit sync ("Missing acquire timeline").
-	if _, ok := os.LookupEnv("WEBKIT_DISABLE_DMABUF_RENDERER"); !ok {
-		os.Setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+	// Keep WebKit's AcceleratedBackingStore enabled but transfer frames over
+	// SHM instead of DMA-BUF. Disabling the DMA-BUF renderer outright
+	// (WEBKIT_DISABLE_DMABUF_RENDERER=1) drops WebKit to its legacy
+	// partial-repaint BackingStore, which loses unchanged areas of a
+	// transparent GTK 4 layer surface (erasing them under Cairo and cycling
+	// broken swapchain frames into flicker under Vulkan). Forcing SHM keeps
+	// full-frame compositing across Vulkan, GL, and Cairo while still
+	// avoiding NVIDIA's DMA-BUF explicit-sync protocol error ("Missing
+	// acquire timeline").
+	if _, ok := os.LookupEnv("WEBKIT_DMABUF_RENDERER_FORCE_SHM"); !ok {
+		if _, disabled := os.LookupEnv("WEBKIT_DISABLE_DMABUF_RENDERER"); !disabled {
+			os.Setenv("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1")
+		}
 	}
 	// The panel is a layer-shell surface, which only Wayland has.
 	if _, ok := os.LookupEnv("GDK_BACKEND"); !ok {
