@@ -469,7 +469,9 @@ func grantRows(in Input, vaultNames []string, lampOnly bool) []GrantRow {
 			}
 		} else {
 			r.Spark = make([]int, 12)
-			span := in.Now.Sub(r.Granted)
+			// Buckets move once a minute, not with every snapshot: a panel is
+			// redrawn when what it shows changed.
+			span := in.Now.Truncate(time.Minute).Add(time.Minute).Sub(r.Granted)
 			for _, e := range in.Log[start:] {
 				if e.Action != audit.Exec || !e.OK || e.TS.Before(r.Granted) {
 					continue
@@ -729,6 +731,7 @@ func vaultView(in Input) VaultView {
 	now := in.Now
 	window := 30 * 24 * time.Hour
 	from := now.Add(-window)
+	sparkFrom := now.Truncate(time.Hour).Add(time.Hour - window)
 	type use struct {
 		runs      int
 		last      time.Time
@@ -761,7 +764,7 @@ func vaultView(in Input) VaultView {
 				}
 				if e.TS.After(from) {
 					u.runs++
-					b := int(float64(e.TS.Sub(from)) / float64(window) * 15)
+					b := int(float64(e.TS.Sub(sparkFrom)) / float64(window) * 15)
 					u.spark[min(max(b, 0), 14)]++
 				}
 			}

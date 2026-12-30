@@ -248,6 +248,13 @@ func TestAsks(t *testing.T) {
 	if _, err := os.Stat(AskFile(dir, 11)); !os.IsNotExist(err) {
 		t.Fatal("expired ask left behind")
 	}
+	// The approver outlives a killed requester, and can still grant.
+	WriteAsk(dir, Ask{Names: []string{"D"}, PID: 12, Approver: 13, Opened: now, Deadline: now.Add(time.Minute)})
+	if got := ReadAsks(dir, now, func(pid int) bool { return pid == 13 }); len(got) != 1 || got[0].Names[0] != "D" {
+		t.Fatalf("request of a gone requester: %+v", got)
+	}
+	RemoveAsk(dir, 12)
+	WriteAsk(dir, Ask{Names: []string{"A"}, PID: 10, Opened: now, Deadline: now.Add(time.Minute)})
 	RemoveAsk(dir, 10)
 	if len(ReadAsks(dir, now, nil)) != 0 {
 		t.Fatal("removed ask still read")
@@ -658,6 +665,21 @@ func TestOlderLastUsedAndMissedReverseScan(t *testing.T) {
 		a, b := withFull.Vault.Rows[i], withPruned.Vault.Rows[i]
 		if a.Name != b.Name || a.Runs != b.Runs || (a.LastUsed == nil) != (b.LastUsed == nil) || (a.LastUsed != nil && !a.LastUsed.Equal(*b.LastUsed)) {
 			t.Fatalf("vault row %d mismatch: full=%+v pruned=%+v", i, a, b)
+		}
+	}
+}
+
+func TestDrawerAlpha(t *testing.T) {
+	for css, want := range map[string]float64{
+		"window.drawer.scrim .panel { background: alpha(@ba_menu, 0.85); }": 0.85,
+		"window.drawer > .panel { background-color: alpha(@ba_menu, .9); }": 0.9,
+		"window.drawer .panel { background: #123456; }":                     0,
+		"window.drawer .panel .row { background: alpha(@ba_menu, 0.7); }":   0,
+		"window.other .panel { background: alpha(@ba_menu, 0.7); }":         0,
+		"window.drawer .panel { background: alpha(@ba_menu, 0.01); }":       0,
+	} {
+		if got, ok := DrawerAlpha(css); ok != (want != 0) || ok && got != want {
+			t.Errorf("%s: got %v, %v", css, got, ok)
 		}
 	}
 }

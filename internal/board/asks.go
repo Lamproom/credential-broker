@@ -30,7 +30,12 @@ type Ask struct {
 	Queued bool `json:"queued,omitempty"`
 	// Extend marks a request to extend grants that end too soon.
 	Extend bool `json:"extend,omitempty"`
-	PID    int  `json:"pid"`
+	// PID is the requester, which names the file.
+	PID int `json:"pid"`
+	// Approver is the process whose window this is. It outlives a killed
+	// requester, and what it approves still lands, so the request is open
+	// for as long as it runs. 0 in a file an older version wrote.
+	Approver int `json:"approver,omitempty"`
 }
 
 // AskFile is where the approver with pid keeps its open request.
@@ -132,7 +137,11 @@ func ReadAsks(dir string, now time.Time, alive func(pid int) bool) []Ask {
 		if !ok {
 			continue
 		}
-		if now.After(a.Deadline.Add(30*time.Second)) || (alive != nil && !alive(a.PID)) {
+		owner := a.Approver
+		if owner == 0 {
+			owner = a.PID
+		}
+		if now.After(a.Deadline.Add(30*time.Second)) || (alive != nil && !alive(owner)) {
 			_ = root.Remove(file)
 			continue
 		}

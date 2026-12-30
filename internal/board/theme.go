@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -45,8 +46,37 @@ var (
 // drawer: the last font-family on a rule for window.drawer itself (not
 // something inside it), as GTK would apply it.
 func DrawerFont(css string) string {
+	return drawerDeclaration(css, "font-family", func(sel string) bool { return sel == "window.drawer" })
+}
+
+// cssAlpha is a color of the palette made see-through: alpha(@ba_menu, 0.85).
+var cssAlpha = regexp.MustCompile(`^alpha\(\s*@\w+\s*,\s*([0-9.]+)\s*\)$`)
+
+// DrawerAlpha reads how solid a bar-anchor style.css makes every drawer's
+// panel, from the last background it gives window.drawer's .panel. ok is
+// false when it sets none, or one that is not a see-through palette color.
+func DrawerAlpha(css string) (alpha float64, ok bool) {
+	panel := func(sel string) bool {
+		parts := strings.Fields(strings.ReplaceAll(sel, ">", " "))
+		return len(parts) == 2 && strings.HasPrefix(parts[0]+".", "window.drawer.") && parts[1] == ".panel"
+	}
+	bg := drawerDeclaration(css, "background-color", panel)
+	if b := drawerDeclaration(css, "background", panel); b != "" {
+		bg = b
+	}
+	m := cssAlpha.FindStringSubmatch(bg)
+	if m == nil {
+		return 0, false
+	}
+	a, err := strconv.ParseFloat(m[1], 64)
+	return a, err == nil && a >= 0.5 && a <= 1
+}
+
+// drawerDeclaration is the last value css gives property on a rule with a
+// selector that matches.
+func drawerDeclaration(css, property string, matches func(sel string) bool) string {
 	css = cssComment.ReplaceAllString(css, "")
-	font := ""
+	value := ""
 	for _, m := range cssRule.FindAllStringSubmatch(css, -1) {
 		// A rule's selector starts after any statement before it
 		// (@define-color ...;, @import ...;).
@@ -56,15 +86,15 @@ func DrawerFont(css string) string {
 		}
 		drawer := false
 		for _, s := range strings.Split(sel, ",") {
-			if strings.TrimSpace(s) == "window.drawer" {
+			if matches(strings.TrimSpace(s)) {
 				drawer = true
 			}
 		}
-		if f := declarations(m[2])["font-family"]; drawer && f != "" {
-			font = f
+		if v := declarations(m[2])[property]; drawer && v != "" {
+			value = v
 		}
 	}
-	return font
+	return value
 }
 
 func declarations(body string) map[string]string {
@@ -87,6 +117,12 @@ func DrawersCSS(home string) string {
 		dir = filepath.Join(home, ".config")
 	}
 	return filepath.Join(dir, "bar-anchor", "style.css")
+}
+
+// SuiteConfig is bar-anchor's settings for every drawer,
+// ~/.config/bar-anchor/config.toml.
+func SuiteConfig(home string) string {
+	return filepath.Join(filepath.Dir(DrawersCSS(home)), "config.toml")
 }
 
 // LamproomThemePath returns $XDG_STATE_HOME/lamproom/theme.json (or
@@ -131,23 +167,23 @@ func LoadPalette(path string) (vars map[string]string, light bool) {
 		return nil, doc.Light
 	}
 	keys := map[string]string{
-		"panel_rgba": "--panel",
-		"border":     "--border",
-		"tile":       "--tile",
-		"tile_hover": "--tile-hover",
-		"menu":       "--menu",
-		"well":       "--well",
-		"track":      "--track",
-		"fg":         "--fg",
-		"bright":     "--bright",
-		"dim":        "--dim",
-		"ink":        "--ink",
-		"accent":     "--accent",
-		"go":         "--go",
-		"caution":    "--caution",
-		"burn":       "--burn",
-		"stop":       "--stop",
-		"frost":      "--frost",
+		"panel_rgba":   "--panel",
+		"border":       "--border",
+		"tile":         "--tile",
+		"tile_hover":   "--tile-hover",
+		"menu":         "--menu",
+		"well":         "--well",
+		"track":        "--track",
+		"fg":           "--fg",
+		"bright":       "--bright",
+		"dim":          "--dim",
+		"ink":          "--ink",
+		"accent":       "--accent",
+		"go":           "--go",
+		"caution":      "--caution",
+		"burn":         "--burn",
+		"stop":         "--stop",
+		"frost":        "--frost",
 		"violet":       "--violet",
 		"idle":         "--idle",
 		"hint":         "--hint",
@@ -221,12 +257,18 @@ func LoadTheme(drawersCSS, userCSS string) Theme {
 // LoadThemeWithPalette is like LoadTheme with an explicit theme.json path.
 func LoadThemeWithPalette(drawersCSS, userCSS, paletteJSON string) Theme {
 	var t Theme
-	if b, err := os.ReadFile(drawersCSS); err == nil {
-		t.Font = DrawerFont(string(b))
-	}
+	css, _ := os.ReadFile(drawersCSS)
+	t.Font = DrawerFont(string(css))
 	if paletteJSON != "" {
 		t.Vars, t.Light = LoadPalette(paletteJSON)
 		t.Drawer = LoadDrawer(paletteJSON)
+	}
+	// The stylesheet goes on top of the config, as it does for GTK.
+	if a, ok := DrawerAlpha(string(css)); ok {
+		if t.Drawer == nil {
+			t.Drawer = &DrawerConfig{Scale: "default", ScaleFactor: 1, AutoWidth: true, Scrim: "strong"}
+		}
+		t.Drawer.PanelAlpha = a
 	}
 	if b, err := os.ReadFile(userCSS); err == nil {
 		t.CSS = string(b)

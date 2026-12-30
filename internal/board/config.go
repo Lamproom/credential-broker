@@ -43,8 +43,25 @@ type PanelConfig struct {
 	// screen edge the bar is on.
 	Namespace string `toml:"namespace"`
 	// Linger is how long the hidden panel stays loaded, so the next open
-	// is instant. After it, the panel's window process exits.
+	// is instant. After it, the panel's window and server exit. Unset, it
+	// is every drawer's idle_exit_secs (see SuiteIdleExit), or DefaultLinger.
 	Linger Duration `toml:"linger"`
+}
+
+// DefaultLinger is how long the hidden panel stays without any setting.
+const DefaultLinger = 10 * time.Minute
+
+// SuiteIdleExit is idle_exit_secs in bar-anchor's config.toml at file: how
+// long every drawer stays loaded while hidden, with 0 for always. ok is
+// false when it is not set.
+func SuiteIdleExit(file string) (d time.Duration, ok bool) {
+	var c struct {
+		Secs *int64 `toml:"idle_exit_secs"`
+	}
+	if _, err := toml.DecodeFile(file, &c); err != nil || c.Secs == nil || *c.Secs < 0 {
+		return 0, false
+	}
+	return time.Duration(*c.Secs) * time.Second, true
 }
 
 // ThemeConfig is no longer read: the panel wears the drawers' shared look
@@ -147,9 +164,6 @@ func (c *Config) Defaults() {
 	}
 	if c.Board.Namespace == "" {
 		c.Board.Namespace = "waybar"
-	}
-	if c.Board.Linger == 0 {
-		c.Board.Linger = Duration(10 * time.Minute)
 	}
 	if c.Asks.KeepMissed == 0 {
 		c.Asks.KeepMissed = Duration(24 * time.Hour)
