@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/Lamproom/credential-broker/internal/board"
 	"github.com/Lamproom/credential-broker/internal/paths"
 )
 
@@ -92,6 +93,14 @@ func runDoctor() doctorReport {
 		add("config", "info", fmt.Sprintf("%s (created by broker init)", p.ConfigFile()))
 	} else {
 		add("config", "warn", fmt.Sprintf("missing %s", p.ConfigFile()))
+	}
+
+	if _, err := os.Stat(p.BoardConfig()); os.IsNotExist(err) {
+		add("board", "info", "no board.toml, Signal Box uses its defaults")
+	} else if _, err := board.LoadConfig(p.BoardConfig()); err != nil {
+		add("board", "fail", err.Error())
+	} else {
+		add("board", "ok", p.BoardConfig())
 	}
 
 	if _, err := userKeyring(); err != nil {
