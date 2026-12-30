@@ -55,7 +55,7 @@ var approverEnv = []string{
 	// WebView2 keeps its data under LOCALAPPDATA.
 	"SYSTEMROOT", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP",
 	"PATHEXT", "COMSPEC", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "PROGRAMDATA",
-	"BROKER_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+	"BROKER_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "BAR_ANCHOR_STATE_DIR",
 	"WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
 }
 
@@ -70,6 +70,9 @@ type requestFile struct {
 	// Extend asks again for live grants that end too soon for For (see
 	// extendUntil), not only for missing ones.
 	Extend bool `json:"extend,omitempty"`
+	// Exact leaves no slack in that: For is what the human picked in
+	// Signal Box.
+	Exact bool `json:"exact,omitempty"`
 }
 
 // requestResult is the approver's answer on stdout.
@@ -89,6 +92,7 @@ type grantedSecret struct {
 func newRequestCmd() *cobra.Command {
 	var dur, timeout time.Duration
 	var reason string
+	var exact bool
 	c := &cobra.Command{
 		Use:   "request NAME... [--for DUR] [--reason TEXT]",
 		Short: "Ask the human for a grant in a window on their desktop",
@@ -110,13 +114,21 @@ func newRequestCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			extend := c.Flags().Changed("for")
+			extend := extendNone
+			if c.Flags().Changed("for") {
+				extend = extendSlack
+				if exact {
+					extend = extendExact
+				}
+			}
 			return requestGrants(c, v, names, ttl, extend, reason, nil, timeout, c.OutOrStdout())
 		},
 	}
 	c.Flags().DurationVar(&dur, "for", 0, "grant duration to ask for (default from config, max 24h)")
 	c.Flags().StringVar(&reason, "reason", "", "why you need them, shown to the human")
 	c.Flags().DurationVar(&timeout, "timeout", requestTimeout, "how long to wait for the human")
+	c.Flags().BoolVar(&exact, "exact", false, "extend a grant that ends any sooner than --for (used by Signal Box)")
+	_ = c.Flags().MarkHidden("exact")
 	return c
 }
 
@@ -125,12 +137,8 @@ func newRequestCmd() *cobra.Command {
 // for ttl), and reports each grant on out. When
 // there is no window to ask in, it fails with the same no_grant error exec
 // gives, so the agent can still hand the human a terminal command.
-func requestGrants(c *cobra.Command, v *vault.Vault, names []string, ttl time.Duration, extend bool, reason string, argv []string, timeout time.Duration, out io.Writer) error {
-	var until time.Time
-	if extend {
-		until = extendUntil(ttl)
-	}
-	missing, err := ungranted(v, names, until)
+func requestGrants(c *cobra.Command, v *vault.Vault, names []string, ttl time.Duration, extend extendMode, reason string, argv []string, timeout time.Duration, out io.Writer) error {
+	missing, err := ungranted(v, names, extend.until(ttl))
 	if err != nil || len(missing) == 0 {
 		return err
 	}
@@ -170,7 +178,8 @@ func requestGrants(c *cobra.Command, v *vault.Vault, names []string, ttl time.Du
 		Command:  argv,
 		PID:      os.Getpid(),
 		Deadline: time.Now().Add(timeout).UTC(),
-		Extend:   extend,
+		Extend:   extend != extendNone,
+		Exact:    extend == extendExact,
 	})
 	if err != nil {
 		return err
@@ -239,11 +248,30 @@ type missingGrant struct {
 	Expires *time.Time
 }
 
-// extendUntil is how long a live grant must last for a request asking for
-// ttl to leave it be: ttl from now, less a tenth of it (a minute at
-// least), so asking twice in a row does not open a second window.
-func extendUntil(ttl time.Duration) time.Time {
-	return time.Now().Add(ttl - max(ttl/10, time.Minute))
+// extendMode is whether a request also covers live grants that end sooner
+// than the duration asked for.
+type extendMode int
+
+const (
+	extendNone extendMode = iota
+	// extendSlack lets a grant with nearly all of the time left be, so an
+	// agent asking twice in a row does not open a second window.
+	extendSlack
+	// extendExact is for a duration the human picked.
+	extendExact
+)
+
+// until is how long a live grant must last for a request asking for ttl to
+// leave it be: ttl from now, less a minute, or a tenth of ttl if that is
+// more and the mode allows it. Zero leaves every live grant be.
+func (m extendMode) until(ttl time.Duration) time.Time {
+	switch m {
+	case extendSlack:
+		return time.Now().Add(ttl - max(ttl/10, time.Minute))
+	case extendExact:
+		return time.Now().Add(ttl - time.Minute)
+	}
+	return time.Time{}
 }
 
 // ungranted resolves names to the private secrets among them without a
@@ -446,7 +474,7 @@ func approve(req *requestFile, e *audit.Entry, stderr io.Writer) (requestResult,
 	// Signal Box shows the request while it is open, and as waiting
 	// while another window holds the lock.
 	ask := board.Ask{Names: req.Names, For: e.For, Reason: req.Reason, Cwd: cwd, Ancestry: ancestry,
-		Cmd: strings.Join(req.Command, " "), Opened: time.Now().UTC(), Deadline: req.Deadline, Queued: true, Extend: req.Extend, PID: req.PID}
+		Cmd: strings.Join(req.Command, " "), Opened: time.Now().UTC(), Deadline: req.Deadline, Queued: true, Extend: req.Extend, PID: req.PID, Approver: os.Getpid()}
 	_ = board.WriteAsk(p.AsksDir(), ask)
 	defer board.RemoveAsk(p.AsksDir(), req.PID)
 
@@ -457,13 +485,20 @@ func approve(req *requestFile, e *audit.Entry, stderr io.Writer) (requestResult,
 		return res, requestErr(err)
 	}
 	defer unlock()
-	var until time.Time
-	if req.Extend {
-		until = extendUntil(ttl)
+	extend := extendNone
+	if req.Exact {
+		extend = extendExact
+	} else if req.Extend {
+		extend = extendSlack
 	}
-	secrets, err := ungranted(v, req.Names, until)
-	if err != nil || len(secrets) == 0 {
+	secrets, err := ungranted(v, req.Names, extend.until(ttl))
+	if err != nil {
 		return res, err
+	}
+	if len(secrets) == 0 {
+		// Nobody approved anything, so the line must not name a grant.
+		e.Names, e.For = nil, ""
+		return res, nil
 	}
 	e.Names = nil
 	for _, s := range secrets {
@@ -513,6 +548,8 @@ func approve(req *requestFile, e *audit.Entry, stderr io.Writer) (requestResult,
 		Command:  plain.Texts(req.Command),
 		Zone:     string(v.Config().Zone()),
 		Reason:   plain.Cut(plain.Text(req.Reason), maxReason),
+		// Not board.css: that is the panel's own.
+		Theme: board.LoadTheme(board.DrawersCSS(home), ""),
 	}
 	shown.Approve, shown.Device = approveBy(v.Config())
 	for _, s := range secrets {

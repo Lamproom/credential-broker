@@ -356,6 +356,47 @@ func TestRequestLongEnoughGrant(t *testing.T) {
 	}
 }
 
+// Signal Box's +1h on a grant with most of its time left opened no window,
+// and the panel called that granted.
+func TestRequestExactExtends(t *testing.T) {
+	grantVault(t)
+	mustRun(t, "grant", "API_TOKEN", "--for", "10h")
+	useWindow(t, "approve")
+	if out, _ := mustRun(t, "request", "API_TOKEN", "--for", "11h", "--exact"); !strings.HasPrefix(out, "granted API_TOKEN for 11h ") {
+		t.Fatalf("request output %q", out)
+	}
+	if got := grantedText(nil, []string{"API_TOKEN"}, "11h"); strings.HasPrefix(got, "Granted") {
+		t.Fatalf("no grant reported as %q", got)
+	}
+	if got := grantedText([]byte("granted API_TOKEN for 2h (until 2026-12-30 12:00:00)\n"), []string{"API_TOKEN"}, "11h"); got != "Granted API_TOKEN for 2h" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// A request that waited behind another and found its names granted was
+// logged as a grant nobody approved.
+func TestApproveNothingLeftNamesNoGrant(t *testing.T) {
+	grantVault(t)
+	mustRun(t, "grant", "API_TOKEN", "--for", "8h")
+	useWindow(t, "approve")
+	p, _ := paths.Resolve()
+	exe, _ := os.Executable()
+	req, _ := json.Marshal(requestFile{Names: []string{"API_TOKEN"}, For: 3600, Reason: "late", PID: os.Getpid(), Deadline: time.Now().Add(time.Minute)})
+	cmd := exec.Command(exe, "approve")
+	cmd.Env = append(os.Environ(), envBroker+"=1")
+	cmd.Stdin = bytes.NewReader(req)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("approve: %v\n%s", err, out)
+	}
+	lines, _, err := audit.Read(p.LogFile(), func(e audit.Entry) bool { return e.Action == audit.Request })
+	if err != nil || len(lines) != 1 {
+		t.Fatalf("request lines %+v, err %v", lines, err)
+	}
+	if isGrantEntry(lines[0].Entry) {
+		t.Fatalf("logged as a grant: %+v", lines[0].Entry)
+	}
+}
+
 func TestRequestUnknownName(t *testing.T) {
 	grantVault(t)
 	useWindow(t, "approve")
