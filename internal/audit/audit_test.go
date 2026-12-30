@@ -320,3 +320,36 @@ func TestVisitFrom(t *testing.T) {
 		t.Fatalf("replaced: same=%v got=%v err=%v", os.SameFile(fi1, fi2), got, err)
 	}
 }
+
+func TestOffsetSince(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "log.jsonl")
+	now := time.Now().UTC().Truncate(time.Second)
+	var b bytes.Buffer
+	const n = 4000 // about 600 KB, an entry a minute
+	for i := range n {
+		line, _ := json.Marshal(Entry{TS: now.Add(time.Duration(i-n) * time.Minute), Action: Exec, OK: true, Names: []string{"A_TOKEN"}, Cwd: strings.Repeat("x", 60)})
+		b.Write(append(line, '\n'))
+	}
+	if err := os.WriteFile(file, b.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cutoff := now.Add(-10 * time.Hour)
+	at, err := OffsetSince(file, cutoff)
+	if err != nil || at == 0 || at < int64(b.Len())/2 {
+		t.Fatalf("offset %d of %d, err %v", at, b.Len(), err)
+	}
+	kept := 0
+	if _, _, bad, err := VisitFrom(file, at, func(e Entry) {
+		if !e.TS.Before(cutoff) {
+			kept++
+		}
+	}); err != nil || bad != 0 || kept != 600 {
+		t.Fatalf("kept %d, bad %d, err %v", kept, bad, err)
+	}
+	if at, err := OffsetSince(file, now.Add(-1000*time.Hour)); at != 0 || err != nil {
+		t.Fatalf("a cutoff before the log: %d, %v", at, err)
+	}
+	if at, err := OffsetSince(file+".none", now); at != 0 || err != nil {
+		t.Fatalf("no file: %d, %v", at, err)
+	}
+}

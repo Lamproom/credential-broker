@@ -358,6 +358,54 @@ func VisitFrom(file string, offset int64, fn func(Entry)) (os.FileInfo, int64, i
 	}
 }
 
+// sinceSlack is how far out of order OffsetSince lets entries be: brokers
+// running at once append in any order, and a clock may be set back a little.
+const sinceSlack = time.Hour
+
+// OffsetSince returns where in file to start reading for every entry from
+// cutoff on: a line's start, with only older entries before it. It looks
+// back from the end a block at a time, so a long log costs no more than the
+// part asked for. 0 is always a right answer, and the one for no file.
+func OffsetSince(file string, cutoff time.Time) (int64, error) {
+	const block = 64 << 10
+	f, err := os.Open(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	br := bufio.NewReaderSize(nil, 4<<10)
+	for pos := fi.Size() - block; pos > 0; pos -= block {
+		br.Reset(io.NewSectionReader(f, pos, fi.Size()-pos))
+		// The block most likely starts inside a line.
+		_, skipped, _, ended, err := readLineCounted(br)
+		if err != nil && err != io.EOF {
+			return 0, err
+		}
+		if !ended {
+			continue
+		}
+		raw, _, long, ended, err := readLineCounted(br)
+		if err != nil && err != io.EOF {
+			return 0, err
+		}
+		var e Entry
+		if !ended || long || json.Unmarshal(raw, &e) != nil || e.TS.IsZero() {
+			continue
+		}
+		if e.TS.Before(cutoff.Add(-sinceSlack)) {
+			return pos + skipped, nil
+		}
+	}
+	return 0, nil
+}
+
 // readLine reads one line into memory of its own. One over maxLine is read
 // past, and reported as long.
 func readLine(br *bufio.Reader) (line []byte, long bool, err error) {
