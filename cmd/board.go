@@ -33,10 +33,10 @@ func newBarCmd() *cobra.Command {
 	var once bool
 	c := &cobra.Command{
 		Use:   "bar",
-		Short: "Print Signal Box's lamp for waybar, one JSON line per change",
-		Long: "bar is waybar's custom module for Signal Box: it prints the lamp as\n" +
+		Short: "Print Signal Box's lamp for Gantry or waybar, one JSON line per change",
+		Long: "bar is Signal Box's lamp for Gantry and for waybar's custom module: it prints it as\n" +
 			"JSON whenever it changes (glyph, live count, class, tooltip) and runs\n" +
-			"until waybar stops it. It never sees a secret's value. With\n" +
+			"until the bar stops it. It never sees a secret's value. With\n" +
 			"lock.on_screen_lock = \"revoke\" in board.toml it also drops every grant\n" +
 			"when the screen locks.",
 		GroupID: groupHuman,
@@ -52,10 +52,8 @@ func newBarCmd() *cobra.Command {
 			enc.SetEscapeHTML(false)
 			var last []byte
 			var lastAt time.Time
-			wasLocked := false
-			// The last settings that could be read: a typo in board.toml
-			// must not turn revoking on lock off.
-			var lock *board.LockConfig
+			watch := lockWatch{locked: screenLocked, revoke: func() error { return lockRevoke(p) }}
+			upgraded := binaryReplaced()
 			for {
 				line, lamp, cfg, err := barLine(p)
 				if err != nil {
@@ -72,20 +70,14 @@ func newBarCmd() *cobra.Command {
 					return nil
 				}
 				if cfg != nil {
-					lock = &cfg.Lock
+					watch.cfg = &cfg.Lock
 				}
-				if err == nil && lock != nil && lock.OnScreenLock == "revoke" {
-					if lamp.Count > 0 {
-						locked := screenLocked(lock.Lockers)
-						// A revoke that failed is tried again every second
-						// until the screen unlocks.
-						if locked && !wasLocked {
-							locked = lockRevoke(p) == nil
-						}
-						wasLocked = locked
-					} else {
-						wasLocked = false
-					}
+				// What cannot be read may be live.
+				watch.step(time.Now(), err != nil || lamp.Count > 0)
+				if upgraded() {
+					// A new version was installed: become it, on the same
+					// stdout, so the bar host sees no gap.
+					_ = reexec()
 				}
 				time.Sleep(time.Second)
 			}
@@ -93,6 +85,42 @@ func newBarCmd() *cobra.Command {
 	}
 	c.Flags().BoolVar(&once, "once", false, "print one line and exit")
 	return c
+}
+
+// idleLockCheck is how often lockWatch looks at the screen while nothing is
+// granted and it was last seen unlocked. Looking walks every process.
+const idleLockCheck = 5 * time.Second
+
+// lockWatch revokes every grant on the edge into a locked screen, when
+// board.toml asks for that. A grant approved while the screen is locked (on
+// a phone) is left alone: the edge has passed.
+type lockWatch struct {
+	// cfg holds the last settings that could be read: a typo in board.toml
+	// must not turn revoking on lock off.
+	cfg    *board.LockConfig
+	locked func(lockers []string) bool
+	revoke func() error
+
+	was  bool
+	next time.Time
+}
+
+// step looks once. live is whether anything may be granted.
+func (w *lockWatch) step(now time.Time, live bool) {
+	if w.cfg == nil || w.cfg.OnScreenLock != "revoke" {
+		return
+	}
+	if !live && !w.was && now.Before(w.next) {
+		return
+	}
+	w.next = now.Add(idleLockCheck)
+	locked := w.locked(w.cfg.Lockers)
+	// A revoke that failed is tried again every second until the screen
+	// unlocks.
+	if locked && !w.was && live {
+		locked = w.revoke() == nil
+	}
+	w.was = locked
 }
 
 // barLine works out the lamp's line for waybar.
@@ -249,6 +277,9 @@ var logCache struct {
 	pruned       bool
 	windowStart  time.Time
 	absentGrants map[string]bool
+	// missingSince is when a live grant was first seen with no log line. A
+	// grant reaches the keyring a moment before its line is written.
+	missingSince map[string]time.Time
 	// shared marks entries/olderLast as handed out to a caller, so the next
 	// mutation copies before writing.
 	shared bool
@@ -267,6 +298,7 @@ func clearLogCache() {
 	logCache.pruned = false
 	logCache.windowStart = time.Time{}
 	logCache.absentGrants = nil
+	logCache.missingSince = nil
 	logCache.shared = false
 	logCache.Unlock()
 
@@ -287,6 +319,7 @@ func resetLogCacheLocked() {
 	logCache.pruned = false
 	logCache.windowStart = time.Time{}
 	logCache.absentGrants = nil
+	logCache.missingSince = nil
 	logCache.shared = false
 }
 
@@ -306,7 +339,7 @@ func cachedLog(file string, baseCutoff time.Time, needGrants []string, wantOlder
 		fi.Size() < logCache.offset ||
 		(wantOlderLast && !logCache.hasOlderLast && logCache.pruned) ||
 		(logCache.pruned && baseCutoff.Before(logCache.windowStart)) ||
-		hasMissingNeedGrantLocked(needGrants)
+		hasMissingNeedGrantLocked(needGrants, time.Now())
 	if !needFull {
 		if fi.Size() != logCache.size || !fi.ModTime().Equal(logCache.mod) {
 			reset, err := tailLogLocked(file, fi, wantOlderLast)
@@ -326,7 +359,16 @@ func cachedLog(file string, baseCutoff time.Time, needGrants []string, wantOlder
 	return logCache.entries, logCache.olderLast, nil
 }
 
-func hasMissingNeedGrantLocked(needGrants []string) bool {
+// grantLineWait is how long a live grant may lack its log line before the
+// whole log is read for it.
+const grantLineWait = 2 * time.Second
+
+// hasMissingNeedGrantLocked says whether a live grant's log line must be
+// looked for before the cached window.
+func hasMissingNeedGrantLocked(needGrants []string, now time.Time) bool {
+	missing := map[string]time.Time{}
+	defer func() { logCache.missingSince = missing }()
+	overdue := false
 	if !logCache.pruned || len(needGrants) == 0 {
 		return false
 	}
@@ -342,10 +384,17 @@ func hasMissingNeedGrantLocked(needGrants []string) bool {
 			}
 		}
 		if !found {
-			return true
+			since, ok := logCache.missingSince[n]
+			if !ok {
+				since = now
+			}
+			missing[n] = since
+			if now.Sub(since) >= grantLineWait {
+				overdue = true
+			}
 		}
 	}
-	return false
+	return overdue
 }
 
 func tailLogLocked(file string, statFI os.FileInfo, wantOlderLast bool) (reset bool, err error) {
@@ -424,11 +473,14 @@ func tailLogLocked(file string, statFI os.FileInfo, wantOlderLast bool) (reset b
 	return false, nil
 }
 
+// readLogFullLocked reads the log afresh: only its end when that holds all
+// that is wanted, else the whole of it.
 func readLogFullLocked(file string, baseCutoff time.Time, needGrants []string, wantOlderLast bool) error {
 	needSet := make(map[string]bool, len(needGrants))
 	for _, n := range needGrants {
 		needSet[n] = true
 	}
+	var from int64
 	readPass := func(cutoff time.Time, trackGrants bool) (os.FileInfo, int64, []audit.Entry, map[string]time.Time, map[string]time.Time, bool, error) {
 		var entries []audit.Entry
 		var olderLast map[string]time.Time
@@ -439,8 +491,8 @@ func readLogFullLocked(file string, baseCutoff time.Time, needGrants []string, w
 		if trackGrants && len(needSet) > 0 {
 			latestGrant = map[string]time.Time{}
 		}
-		pruned := false
-		fi, nextOffset, _, err := audit.VisitFrom(file, 0, func(e audit.Entry) {
+		pruned := from > 0
+		fi, nextOffset, _, err := audit.VisitFrom(file, from, func(e audit.Entry) {
 			if trackGrants && len(needSet) > 0 && isGrantEntry(e) {
 				for _, n := range e.Names {
 					if needSet[n] {
@@ -465,7 +517,18 @@ func readLogFullLocked(file string, baseCutoff time.Time, needGrants []string, w
 	}
 
 	effective := baseCutoff
+	if !wantOlderLast {
+		var err error
+		if from, err = audit.OffsetSince(file, baseCutoff); err != nil {
+			return err
+		}
+	}
 	fi, nextOffset, entries, olderLast, latestGrant, pruned, err := readPass(effective, true)
+	if errors.Is(err, audit.ErrTruncated) || err == nil && from > 0 && len(latestGrant) < len(needSet) {
+		// A grant older than the window: its line is further back.
+		from = 0
+		fi, nextOffset, entries, olderLast, latestGrant, pruned, err = readPass(effective, true)
+	}
 	if err != nil {
 		return err
 	}
@@ -578,14 +641,16 @@ func cloneTimeMap(src map[string]time.Time) map[string]time.Time {
 	return dst
 }
 
-func gatherGrants(v *vault.Vault) ([]board.GrantIn, []string, bool) {
+// gatherGrants reads what is granted. An error is reported rather than
+// taken as nothing: the lamp must not look calm over grants it cannot see.
+func gatherGrants(v *vault.Vault) ([]board.GrantIn, []string, bool, error) {
 	kr, err := userKeyring()
 	if err != nil {
-		return nil, nil, false
+		return nil, nil, false, fmt.Errorf("cannot read the grants: %w", err)
 	}
 	grants, err := kr.List()
 	if err != nil {
-		return nil, nil, false
+		return nil, nil, false, fmt.Errorf("cannot read the grants: %w", err)
 	}
 	ver := cachedVersionFunc(v)
 	var out []board.GrantIn
@@ -606,7 +671,7 @@ func gatherGrants(v *vault.Vault) ([]board.GrantIn, []string, bool) {
 			hasLive = true
 		}
 	}
-	return out, names, hasLive
+	return out, names, hasLive, nil
 }
 
 func hasAlarmBundle(cfg *board.Config) bool {
@@ -665,7 +730,10 @@ func barLamp(p paths.Paths) (board.Lamp, *board.Config, error) {
 		return board.Lamp{}, cfg, err
 	}
 	now := time.Now()
-	grants, needGrants, hasLive := gatherGrants(v)
+	grants, needGrants, hasLive, err := gatherGrants(v)
+	if err != nil {
+		return board.Lamp{}, cfg, err
+	}
 	keepMissed := cfg.Asks.KeepMissed.D()
 	if keepMissed <= 0 {
 		keepMissed = 24 * time.Hour
@@ -720,7 +788,9 @@ func boardSnapshot(p paths.Paths) (board.Snapshot, *board.Config, error) {
 	in.Home, _ = os.UserHomeDir()
 	_, in.Device = approveBy(v.Config())
 	var needGrants []string
-	in.Grants, needGrants, _ = gatherGrants(v)
+	if in.Grants, needGrants, _, err = gatherGrants(v); err != nil {
+		return board.Snapshot{}, cfg, err
+	}
 	keepMissed := cfg.Asks.KeepMissed.D()
 	if keepMissed <= 0 {
 		keepMissed = 24 * time.Hour
@@ -754,7 +824,8 @@ func screenLocked(lockers []string) bool {
 		}
 		comm := strings.TrimSpace(string(b))
 		for _, l := range lockers {
-			if comm == l {
+			// The kernel cuts a process's name to 15 bytes.
+			if comm == l[:min(len(l), 15)] {
 				return true
 			}
 		}
@@ -852,8 +923,15 @@ func newBoardCmd() *cobra.Command {
 			if a, ok := board.ResolveAnchor(cfg.Board.Namespace, center); ok {
 				req.Anchor = &a
 			}
-			if _, err := boardCall(p.BoardSocket(), req); err == nil {
+			_, err = boardCall(p.BoardSocket(), req)
+			if err == nil {
 				return nil
+			}
+			// A server that answers, or is only slow to, is running: a
+			// second one would fail and empty the log of the first.
+			var said *boardReplyError
+			if errors.As(err, &said) || errors.Is(err, os.ErrDeadlineExceeded) {
+				return err
 			}
 			if err := startBoardServer(p); err != nil {
 				return err
@@ -885,6 +963,12 @@ type boardRequest struct {
 	Tab    string        `json:"tab,omitempty"`
 }
 
+// boardReplyError is the panel's server saying no, as opposed to there
+// being no server.
+type boardReplyError struct{ msg string }
+
+func (e *boardReplyError) Error() string { return e.msg }
+
 // boardCall sends req to the panel's server and returns its reply.
 func boardCall(sock string, req boardRequest) ([]byte, error) {
 	conn, err := net.DialTimeout("unix", sock, 300*time.Millisecond)
@@ -906,7 +990,7 @@ func boardCall(sock string, req boardRequest) ([]byte, error) {
 		Error string `json:"error"`
 	}
 	if json.Unmarshal(line, &r) == nil && !r.OK {
-		return line, errors.New(r.Error)
+		return line, &boardReplyError{r.Error}
 	}
 	return line, nil
 }
@@ -927,7 +1011,7 @@ func startBoardServer(p paths.Paths) error {
 	if err := paths.MkdirAll(p.State); err != nil {
 		return err
 	}
-	logf, err := os.OpenFile(filepath.Join(p.State, "board.log"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, paths.FileMode)
+	logf, err := os.OpenFile(filepath.Join(p.State, "board.log"), os.O_CREATE|os.O_TRUNC|os.O_APPEND|os.O_WRONLY, paths.FileMode)
 	if err != nil {
 		return err
 	}
