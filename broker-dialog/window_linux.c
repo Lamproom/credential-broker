@@ -55,6 +55,13 @@ static gboolean on_context_menu(WebKitWebView *v, WebKitContextMenu *m, GdkEvent
 	return TRUE;
 }
 
+// Without its page the window shows nothing to approve. Quitting without an
+// answer tells broker the window went away, which is not a deny.
+static void on_terminated(WebKitWebView *v, WebKitWebProcessTerminationReason why, gpointer data) {
+	g_printerr("the page's process ended (reason %d)\n", (int)why);
+	gtk_main_quit();
+}
+
 // fix_size pins the window to one size with equal min and max hints. Not
 // gtk_window_set_resizable(FALSE): on Wayland that window follows its size
 // request up but never back down, so a short request kept the initial
@@ -101,6 +108,7 @@ void window_create(const char *html, int width, int height) {
 
 	g_signal_connect(view, "decide-policy", G_CALLBACK(on_policy), NULL);
 	g_signal_connect(view, "context-menu", G_CALLBACK(on_context_menu), NULL);
+	g_signal_connect(view, "web-process-terminated", G_CALLBACK(on_terminated), NULL);
 	g_signal_connect(win, "delete-event", G_CALLBACK(on_delete), NULL);
 	g_signal_connect(win, "destroy", G_CALLBACK(on_destroy), NULL);
 

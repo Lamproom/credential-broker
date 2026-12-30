@@ -73,6 +73,9 @@ type Request struct {
 	Reason string `json:"reason,omitempty"`
 	// All is set when Secrets is every private secret in the vault.
 	All bool `json:"all,omitempty"`
+	// Theme is how the desktop looks, for the window alone: it goes ahead
+	// of the request, in a message of its own.
+	Theme any `json:"-"`
 }
 
 // Message is one line from broker to the window.
@@ -230,6 +233,12 @@ func New(r io.Reader, w io.WriteCloser, req Request, remotes ...Remote) (*Sessio
 		done:    make(chan struct{}),
 		lost:    make(chan struct{}),
 		forSecs: req.For,
+	}
+	if w != nil && req.Theme != nil {
+		// Only a look: a window that cannot be told says so just below.
+		if b, err := json.Marshal(map[string]any{"type": "theme", "theme": req.Theme}); err == nil {
+			_, _ = w.Write(append(b, '\n'))
+		}
 	}
 	if err := s.write(Message{Type: "request", Request: &req}); err != nil {
 		if len(remotes) == 0 {

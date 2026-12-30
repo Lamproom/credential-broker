@@ -98,7 +98,7 @@
   footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
   .result { display: flex; gap: 10px; align-items: center; font-size: 14px; font-weight: 600; }
   .result .mark { width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
-    color: #fff; font-size: 13px; background: var(--ok); flex: none; }
+    color: var(--mark-fg, #fff); font-size: 13px; background: var(--ok); flex: none; }
   .result.bad .mark { background: var(--warn-line); }
 </style>
 </head>
@@ -198,6 +198,44 @@ const keySVG = () => {
   c.setAttribute("cx", "7.5"); c.setAttribute("cy", "15.5"); c.setAttribute("r", "5.5"); svg.append(c);
   return svg;
 };
+
+// applyTheme puts the desktop's look (bar-anchor's palette and the drawers'
+// font) on the window. Any program of this user can write that palette, so
+// one that would hide some of the text is left alone: what is approved here
+// must be readable.
+function applyTheme(th) {
+  const v = (th && th.vars) || {};
+  const rgb = (name) => {
+    const m = /^#([0-9a-fA-F]{6})$/.exec(v["--" + name] || "");
+    return m && [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16));
+  };
+  const lum = (c) => {
+    const [r, g, b] = c.map((x) => { x /= 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const c = {};
+  for (const n of ["menu", "tile", "tile-hover", "border", "fg", "bright", "dim", "ink", "accent", "go", "caution", "stop"]) {
+    if (!(c[n] = rgb(n))) return;
+  }
+  const mix = (a, b, k) => a.map((x, i) => Math.round(x * k + b[i] * (1 - k)));
+  const claim = mix(c.caution, c.menu, 0.12), touch = mix(c.go, c.menu, 0.12), warn = mix(c.stop, c.menu, 0.12);
+  const readable = [["fg", 4.5], ["bright", 4.5], ["dim", 3]].every(([n, min]) =>
+    [c.menu, c.tile, claim, touch, warn].every((bg) => contrast(c[n], bg) >= min)) &&
+    contrast(c.bright, c["tile-hover"]) >= 4.5 && contrast(c.ink, c.accent) >= 3 &&
+    contrast(c.caution, claim) >= 3 && contrast(c.stop, warn) >= 3;
+  if (!readable) return;
+  const css = (x) => "rgb(" + x.join(",") + ")";
+  const set = {
+    bg: c.menu, fg: c.fg, muted: c.dim, faint: c.dim, panel: c.tile, line: c.border, button: c["tile-hover"], "button-fg": c.bright,
+    primary: c.accent, "primary-fg": c.ink, "claim-bg": claim, "claim-line": c.caution, "claim-fg": c.caution,
+    "touch-bg": touch, "touch-line": mix(c.go, c.menu, 0.4), ok: c.go,
+    "warn-bg": warn, "warn-line": mix(c.stop, c.menu, 0.6), "warn-fg": c.stop, "mark-fg": c.ink,
+  };
+  const root = document.documentElement.style;
+  for (const [k, x] of Object.entries(set)) root.setProperty("--" + k, css(x));
+  if (th.font && /^[\w\s,"'.-]+$/.test(th.font)) document.body.style.fontFamily = th.font + ", sans-serif";
+}
 
 function deny() { if (!state.done) { post({ type: "deny" }); finish("Denied", true); } }
 
@@ -380,6 +418,7 @@ window.broker = {
   receive(line) {
     const m = JSON.parse(line);
     switch (m.type) {
+      case "theme": applyTheme(m.theme); return;
       case "request": state.req = m.request; break;
       case "prompt": state.prompt = m.prompt; state.busy = false; break;
       case "status": state.status = m; if (m.retry) state.busy = false; break;

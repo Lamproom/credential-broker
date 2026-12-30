@@ -58,6 +58,12 @@ static void stopApp(void) {
 	}
 }
 
+// Without its page the window shows nothing to approve. Stopping without an
+// answer tells broker the window went away, which is not a deny.
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)v {
+	stopApp();
+}
+
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app {
 	return NO;
 }
