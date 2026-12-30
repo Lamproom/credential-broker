@@ -23,6 +23,7 @@
 static GtkWidget *win;
 static WebKitWebView *view;
 static GMainLoop *loop;
+static int console_win;
 
 // Where the window takes the pointer: an outside.Input, and for Panel the
 // region. Only the GTK thread touches these.
@@ -38,6 +39,9 @@ static void on_gtk(GSourceFunc f, gpointer data) {
 }
 
 static void apply_input(void) {
+	if (console_win) {
+		return;
+	}
 	GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(win));
 	if (surface == NULL) {
 		return;
@@ -113,30 +117,38 @@ static void on_terminated(WebKitWebView *v, WebKitWebProcessTerminationReason wh
 	g_main_loop_quit(loop);
 }
 
-void window_create(const char *html) {
-	g_set_prgname("broker-board");
+void window_create(const char *html, int console_mode) {
+	console_win = console_mode;
+	g_set_prgname(console_mode ? "io.github.lamproom.SignalBox" : "broker-board");
 	gtk_init();
 	loop = g_main_loop_new(NULL, FALSE);
 
-	// Every window of this program is see-through; the page paints the
-	// panel and nothing else.
-	GtkCssProvider *css = gtk_css_provider_new();
-	gtk_css_provider_load_from_string(css, "window, window.background { background: transparent; box-shadow: none; }");
-	gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-
 	win = gtk_window_new();
-	gtk_window_set_title(GTK_WINDOW(win), "Signal Box");
-	gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
-	gtk_layer_init_for_window(GTK_WINDOW(win));
-	gtk_layer_set_namespace(GTK_WINDOW(win), "broker-board");
-	gtk_layer_set_layer(GTK_WINDOW(win), GTK_LAYER_SHELL_LAYER_OVERLAY);
-	gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
-	gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
-	gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
-	gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
-	// Zero: the surface keeps clear of the bar and other exclusive zones,
-	// and reserves nothing itself.
-	gtk_layer_set_exclusive_zone(GTK_WINDOW(win), 0);
+	if (console_mode) {
+		gtk_window_set_title(GTK_WINDOW(win), "Signal Box - Trust Console");
+		gtk_window_set_default_size(GTK_WINDOW(win), 1180, 760);
+		gtk_window_set_resizable(GTK_WINDOW(win), TRUE);
+		gtk_widget_set_size_request(win, 780, 520);
+	} else {
+		// Every overlay drawer window is see-through; the page paints the
+		// panel and nothing else.
+		GtkCssProvider *css = gtk_css_provider_new();
+		gtk_css_provider_load_from_string(css, "window, window.background { background: transparent; box-shadow: none; }");
+		gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+
+		gtk_window_set_title(GTK_WINDOW(win), "Signal Box");
+		gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
+		gtk_layer_init_for_window(GTK_WINDOW(win));
+		gtk_layer_set_namespace(GTK_WINDOW(win), "broker-board");
+		gtk_layer_set_layer(GTK_WINDOW(win), GTK_LAYER_SHELL_LAYER_OVERLAY);
+		gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
+		gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
+		gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
+		gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
+		// Zero: the surface keeps clear of the bar and other exclusive zones,
+		// and reserves nothing itself.
+		gtk_layer_set_exclusive_zone(GTK_WINDOW(win), 0);
+	}
 
 	WebKitUserContentManager *m = webkit_user_content_manager_new();
 	g_signal_connect(m, "script-message-received::board", G_CALLBACK(on_message), NULL);
@@ -152,8 +164,8 @@ void window_create(const char *html) {
 	webkit_settings_set_javascript_can_open_windows_automatically(s, FALSE);
 	webkit_settings_set_enable_smooth_scrolling(s, TRUE);
 
-	GdkRGBA clear = {0, 0, 0, 0};
-	webkit_web_view_set_background_color(view, &clear);
+	GdkRGBA bg = console_mode ? (GdkRGBA){0.12, 0.13, 0.15, 1.0} : (GdkRGBA){0, 0, 0, 0};
+	webkit_web_view_set_background_color(view, &bg);
 	gtk_window_set_child(GTK_WINDOW(win), GTK_WIDGET(view));
 
 	g_signal_connect(view, "decide-policy", G_CALLBACK(on_policy), NULL);
@@ -193,7 +205,9 @@ static GdkMonitor *pick_monitor(const char *name) {
 
 static gboolean show_idle(gpointer data) {
 	char *name = data;
-	gtk_layer_set_monitor(GTK_WINDOW(win), pick_monitor(name));
+	if (!console_win) {
+		gtk_layer_set_monitor(GTK_WINDOW(win), pick_monitor(name));
+	}
 	gtk_widget_set_visible(win, TRUE);
 	gtk_window_present(GTK_WINDOW(win));
 	gtk_widget_grab_focus(GTK_WIDGET(view));
@@ -234,6 +248,9 @@ static gboolean input_idle(gpointer data) {
 // Safe from any thread. mode is an outside.Input; rects are n times x, y,
 // width, height.
 void window_input(int mode, const double *rects, int n) {
+	if (console_win) {
+		return;
+	}
 	struct input *in = g_new(struct input, 1);
 	in->mode = mode;
 	in->panel = cairo_region_create();
@@ -263,6 +280,9 @@ static gboolean keyboard_idle(gpointer data) {
 
 // Safe from any thread. mode is an outside.Keyboard.
 void window_keyboard(int mode) {
+	if (console_win) {
+		return;
+	}
 	on_gtk(keyboard_idle, GINT_TO_POINTER(mode));
 }
 

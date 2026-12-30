@@ -43,6 +43,10 @@ var (
 	ready     = make(chan struct{})
 	readyOnce sync.Once
 
+	// consoleMode switches between the anchored layer-shell drawer and the
+	// Tier 5 Trust Console desktop window.
+	consoleMode bool
+
 	// drawer closes the panel on a press outside it. Its name is the
 	// window's layer-shell namespace.
 	drawer = outside.New(layerWindow{}, "broker-board", onOutside)
@@ -58,16 +62,23 @@ func init() {
 }
 
 func main() {
+	for _, a := range os.Args[1:] {
+		if a == "--window" {
+			consoleMode = true
+		}
+	}
 	var err error
 	if proto, err = protocolOut(); err != nil {
 		os.Exit(1)
 	}
 	platformInit()
-	newWindow(page)
+	newWindow(page, consoleMode)
 	go pump()
 	go onSignal()
 	runWindow()
-	drawer.Shutdown()
+	if !consoleMode {
+		drawer.Shutdown()
+	}
 	send.Lock()
 	proto.Close()
 	send.Unlock()
@@ -79,7 +90,9 @@ func onSignal() {
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	<-stop
 	time.AfterFunc(2*time.Second, func() { os.Exit(1) })
-	drawer.Shutdown()
+	if !consoleMode {
+		drawer.Shutdown()
+	}
 	quitWindow()
 }
 
@@ -111,17 +124,23 @@ func pump() {
 		}
 		switch m.Type {
 		case "init":
-			drawer.SetBar(m.Bar)
+			if !consoleMode {
+				drawer.SetBar(m.Bar)
+			}
 		case "show":
 			monitor := ""
 			if m.Anchor != nil {
 				monitor = m.Anchor.Monitor
 			}
 			opening.Store(m.Opening)
-			drawer.Opened()
+			if !consoleMode {
+				drawer.Opened()
+			}
 			showWindow(monitor)
 		case "hide":
-			drawer.Closing()
+			if !consoleMode {
+				drawer.Closing()
+			}
 		}
 		// The line goes in as a JS string literal for the page to parse,
 		// never as code. json.Marshal escapes everything that matters.
@@ -169,11 +188,13 @@ func onMessage(line string) {
 		readyOnce.Do(func() { close(ready) })
 		reply(line)
 	case "placed":
-		if m.Opening == opening.Load() {
+		if !consoleMode && m.Opening == opening.Load() {
 			drawer.Placed(m.Rects)
 		}
 	case "closing":
-		if m.Opening == opening.Load() && drawer.Closing() {
+		if consoleMode {
+			replyClosing(m.Opening, m.Why, false)
+		} else if m.Opening == opening.Load() && drawer.Closing() {
 			replyClosing(m.Opening, m.Why, false)
 		}
 	case "hidden":
@@ -181,7 +202,9 @@ func onMessage(line string) {
 		if m.Opening != opening.Load() {
 			return
 		}
-		drawer.Closing()
+		if !consoleMode {
+			drawer.Closing()
+		}
 		hideWindow()
 		reply(line)
 	default:

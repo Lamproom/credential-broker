@@ -56,10 +56,21 @@ func ValidateName(name string) error {
 	return nil
 }
 
+// ValidateZone checks that zone is empty or one of work, personal, shared.
+func ValidateZone(zone string) error {
+	switch zone {
+	case "", "work", "personal", "shared":
+		return nil
+	default:
+		return agenterr.New(agenterr.Usage, "invalid zone %q: want work, personal, or shared", zone)
+	}
+}
+
 // Secret is a secret's metadata. Values are only returned by Decrypt.
 type Secret struct {
 	Name        string    `json:"name"`
 	Tier        Tier      `json:"tier"`
+	Zone        string    `json:"zone,omitempty"`
 	Description string    `json:"description"`
 	Created     time.Time `json:"created"`
 	Updated     time.Time `json:"updated"`
@@ -70,6 +81,7 @@ type Secret struct {
 
 // meta is the <NAME>.json file beside each value.
 type meta struct {
+	Zone        string    `json:"zone,omitempty"`
 	Description string    `json:"description"`
 	Created     time.Time `json:"created"`
 	Updated     time.Time `json:"updated"`
@@ -458,6 +470,8 @@ type SetOptions struct {
 	Tier Tier
 	// Description replaces the description when non-nil.
 	Description *string
+	// Zone replaces the trust zone ("work", "personal", "shared", or "" to clear) when non-nil.
+	Zone *string
 }
 
 // Set stores value under name, encrypted to its tier's recipient. It never
@@ -471,6 +485,11 @@ func (v *Vault) Set(name string, value []byte, opts SetOptions) (Secret, error) 
 	}
 	if opts.Description != nil && strings.ContainsAny(*opts.Description, "\r\n") {
 		return Secret{}, agenterr.New(agenterr.Usage, "description must be one line")
+	}
+	if opts.Zone != nil {
+		if err := ValidateZone(*opts.Zone); err != nil {
+			return Secret{}, err
+		}
 	}
 	if opts.Tier != "" && opts.Tier != Public && opts.Tier != Private {
 		return Secret{}, fmt.Errorf("unknown tier %q", opts.Tier)
@@ -503,6 +522,9 @@ func (v *Vault) Set(name string, value []byte, opts SetOptions) (Secret, error) 
 	if opts.Description != nil {
 		m.Description = *opts.Description
 	}
+	if opts.Zone != nil {
+		m.Zone = *opts.Zone
+	}
 
 	r, err := age.ParseX25519Recipient(v.recipient(tier))
 	if err != nil {
@@ -533,7 +555,49 @@ func (v *Vault) Set(name string, value []byte, opts SetOptions) (Secret, error) 
 			}
 		}
 	}
-	return Secret{Name: name, Tier: tier, Description: m.Description, Created: m.Created, Updated: m.Updated}, nil
+	return Secret{Name: name, Tier: tier, Zone: m.Zone, Description: m.Description, Created: m.Created, Updated: m.Updated}, nil
+}
+
+// SetZone updates only name's metadata trust zone without decrypting or
+// modifying its encrypted value file. Passing "" clears the explicit zone.
+func (v *Vault) SetZone(name, zone string) (Secret, error) {
+	if err := ValidateName(name); err != nil {
+		return Secret{}, err
+	}
+	if err := ValidateZone(zone); err != nil {
+		return Secret{}, err
+	}
+	tiers, err := v.locate(name)
+	if err != nil {
+		return Secret{}, err
+	}
+	switch len(tiers) {
+	case 0:
+		return Secret{}, &agenterr.Error{Code: agenterr.UnknownSecret, Names: []string{name}}
+	case 1:
+	default:
+		return Secret{}, inBothTiers(name)
+	}
+	tier := tiers[0]
+	m, err := v.readMeta(name, tier)
+	if err != nil {
+		return Secret{}, err
+	}
+	if m.bad {
+		return Secret{}, fmt.Errorf("%s has malformed metadata; repair it with broker set %s --desc", name, name)
+	}
+	m.Zone = zone
+	mj, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return Secret{}, err
+	}
+	if err := paths.MkdirAll(v.paths.TierDir(string(tier))); err != nil {
+		return Secret{}, err
+	}
+	if err := paths.WriteFile(v.metaPath(name, tier), append(mj, '\n')); err != nil {
+		return Secret{}, err
+	}
+	return Secret{Name: name, Tier: tier, Zone: m.Zone, Description: m.Description, Created: m.Created, Updated: m.Updated}, nil
 }
 
 // Remove deletes name from every tier it is in, or returns UnknownSecret.
@@ -590,7 +654,7 @@ func (v *Vault) secret(name string, t Tier) (Secret, error) {
 	if err != nil {
 		return Secret{}, err
 	}
-	return Secret{Name: name, Tier: t, Description: m.Description, Created: m.Created, Updated: m.Updated, BadMeta: m.bad}, nil
+	return Secret{Name: name, Tier: t, Zone: m.Zone, Description: m.Description, Created: m.Created, Updated: m.Updated, BadMeta: m.bad}, nil
 }
 
 // readMeta reads name's metadata. A missing file is empty metadata, so a

@@ -82,6 +82,15 @@ type boardServer struct {
 	barPress, toldAt time.Time
 	// drawerMu serializes active-drawer file updates; lock order is drawerMu -> mu.
 	drawerMu sync.Mutex
+
+	// Optional Tier 5 Trust Console window (broker-board --window).
+	console        *exec.Cmd
+	consoleIn      io.WriteCloser
+	consoleReady   chan struct{}
+	consoleVisible bool
+	consoleOpening int64
+	// themeStamp detects live Lamproom theme.json switches while open.
+	themeStamp string
 }
 
 // sameClick is how soon after a press on the bar a toggle is that same press.
@@ -199,7 +208,7 @@ func (s *boardServer) done() {
 func (s *boardServer) exitIfIdle() {
 	s.mu.Lock()
 	ln := s.ln
-	if !s.retired || s.child != nil || s.work > 0 || ln == nil {
+	if !s.retired || s.child != nil || s.console != nil || s.work > 0 || ln == nil {
 		s.mu.Unlock()
 		return
 	}
@@ -253,6 +262,12 @@ func (s *boardServer) handle(conn net.Conn) {
 			if err := s.show(req.Anchor, req.Tab); err != nil {
 				reply = map[string]any{"ok": false, "error": err.Error()}
 			}
+		case "open_console":
+			if err := s.showConsole(req.Tab); err != nil {
+				reply = map[string]any{"ok": false, "error": err.Error()}
+			}
+		case "hide_console":
+			s.hideConsole()
 		case "hide":
 			fmt.Fprintln(s.stderr, "board: hide asked on the socket")
 			s.hide()
@@ -282,6 +297,162 @@ func (s *boardServer) send(msg any) {
 	if _, err := s.childIn.Write(append(b, '\n')); err != nil {
 		fmt.Fprintf(s.stderr, "board: write to window: %v\n", err)
 	}
+}
+
+func (s *boardServer) sendConsole(msg any) {
+	b, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.consoleIn == nil {
+		return
+	}
+	if _, err := s.consoleIn.Write(append(b, '\n')); err != nil {
+		fmt.Fprintf(s.stderr, "board: write to console: %v\n", err)
+	}
+}
+
+func (s *boardServer) ensureConsole() error {
+	s.mu.Lock()
+	if s.console != nil {
+		ready := s.consoleReady
+		s.mu.Unlock()
+		select {
+		case <-ready:
+			return nil
+		case <-time.After(loadTimeout):
+			return errNotLoaded
+		}
+	}
+	path, err := boardWindowPath()
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	cmd := exec.Command(path, "--window")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	cmd.Stderr = s.stderr
+	if err := cmd.Start(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	ready := make(chan struct{})
+	s.console, s.consoleIn, s.consoleReady, s.lastSent = cmd, in, ready, nil
+	s.retired = false
+	s.mu.Unlock()
+	go s.readConsole(cmd, out, ready)
+	select {
+	case <-ready:
+	case <-time.After(loadTimeout):
+		_ = cmd.Process.Kill()
+		s.mu.Lock()
+		if s.console == cmd {
+			s.console, s.consoleIn = nil, nil
+		}
+		s.mu.Unlock()
+		return errNotLoaded
+	}
+	home, _ := os.UserHomeDir()
+	s.sendConsole(map[string]any{"type": "init", "mode": "console", "theme": board.LoadTheme(board.DrawersCSS(home), s.p.BoardCSS())})
+	return nil
+}
+
+func (s *boardServer) readConsole(cmd *exec.Cmd, out io.Reader, ready chan struct{}) {
+	readyOnce := sync.Once{}
+	sc := bufio.NewScanner(out)
+	sc.Buffer(make([]byte, 4096), 1<<20)
+	for sc.Scan() {
+		var m boardAction
+		if json.Unmarshal(sc.Bytes(), &m) != nil {
+			continue
+		}
+		switch m.Type {
+		case "ready":
+			readyOnce.Do(func() { close(ready) })
+		case "hidden":
+			s.mu.Lock()
+			if s.console == cmd {
+				s.consoleVisible = false
+				if !s.visible && s.tickStop != nil {
+					close(s.tickStop)
+					s.tickStop = nil
+				}
+			}
+			s.mu.Unlock()
+		case "action":
+			if s.begin() {
+				go func() {
+					defer s.done()
+					s.act(m)
+				}()
+			}
+		case "log":
+			fmt.Fprintf(s.stderr, "console: %s\n", sc.Bytes())
+		}
+	}
+	_ = cmd.Wait()
+	s.mu.Lock()
+	if s.console == cmd {
+		s.console, s.consoleIn, s.consoleVisible = nil, nil, false
+		if !s.visible && s.tickStop != nil {
+			close(s.tickStop)
+			s.tickStop = nil
+		}
+		if s.child == nil {
+			s.retired = true
+		}
+	}
+	s.mu.Unlock()
+	readyOnce.Do(func() { close(ready) })
+	s.exitIfIdle()
+}
+
+func (s *boardServer) showConsole(tab string) error {
+	if err := s.ensureConsole(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.consoleVisible = true
+	s.consoleOpening++
+	op := s.consoleOpening
+	s.lastSent = nil
+	if s.tickStop == nil {
+		stop := make(chan struct{})
+		s.tickStop = stop
+		go s.tick(stop)
+	}
+	s.mu.Unlock()
+	home, _ := os.UserHomeDir()
+	s.sendConsole(map[string]any{"type": "theme", "theme": board.LoadTheme(board.DrawersCSS(home), s.p.BoardCSS())})
+	s.push()
+	s.sendConsole(map[string]any{"type": "show", "mode": "console", "tab": tab, "opening": op})
+	return nil
+}
+
+func (s *boardServer) hideConsole() {
+	s.mu.Lock()
+	if !s.consoleVisible {
+		s.mu.Unlock()
+		return
+	}
+	s.consoleVisible = false
+	if !s.visible && s.tickStop != nil {
+		close(s.tickStop)
+		s.tickStop = nil
+	}
+	s.mu.Unlock()
+	s.sendConsole(map[string]string{"type": "hide"})
 }
 
 // loadTimeout is how long the panel's page may take to load.
@@ -542,7 +713,7 @@ func (s *boardServer) hide() {
 // beginHideLocked stops the snapshot ticker and invalidates any previous
 // linger timer. Caller must hold s.mu.
 func (s *boardServer) beginHideLocked() (gen int64, needTimer bool) {
-	if s.tickStop != nil {
+	if !s.consoleVisible && s.tickStop != nil {
 		close(s.tickStop)
 		s.tickStop = nil
 	}
@@ -584,11 +755,13 @@ func (s *boardServer) scheduleLinger(gen int64) {
 	s.mu.Unlock()
 }
 
-// push sends a fresh snapshot to the page when it changed.
+// push sends a fresh snapshot to open views when it changed.
 func (s *boardServer) push() {
 	snap, _, err := boardSnapshot(s.p)
 	if err != nil {
-		s.send(map[string]any{"type": "error", "text": err.Error()})
+		msg := map[string]any{"type": "error", "text": err.Error()}
+		s.send(msg)
+		s.sendConsole(msg)
 		return
 	}
 	// Now, and the lamp's fraction and tooltip, change every second. The
@@ -601,15 +774,48 @@ func (s *boardServer) push() {
 	s.mu.Lock()
 	same := bytes.Equal(b, s.lastSent)
 	s.lastSent = b
+	vis := s.visible
+	cvis := s.consoleVisible
 	s.mu.Unlock()
 	if same {
 		return
 	}
 	snap.Now = time.Now()
-	s.send(map[string]any{"type": "snapshot", "snapshot": snap})
+	msg := map[string]any{"type": "snapshot", "snapshot": snap}
+	if vis {
+		s.send(msg)
+	}
+	if cvis {
+		s.sendConsole(msg)
+	}
 }
 
-// tick refreshes the open panel every second until stop closes or it hides.
+func (s *boardServer) pushThemeIfChanged() {
+	home, _ := os.UserHomeDir()
+	tp := board.LamproomThemePath(home)
+	fi, err := os.Stat(tp)
+	stamp := ""
+	if err == nil {
+		stamp = fmt.Sprintf("%d:%d", fi.Size(), fi.ModTime().UnixNano())
+	}
+	s.mu.Lock()
+	if s.themeStamp == stamp {
+		s.mu.Unlock()
+		return
+	}
+	s.themeStamp = stamp
+	vis, cvis := s.visible, s.consoleVisible
+	s.mu.Unlock()
+	msg := map[string]any{"type": "theme", "theme": board.LoadTheme(board.DrawersCSS(home), s.p.BoardCSS())}
+	if vis {
+		s.send(msg)
+	}
+	if cvis {
+		s.sendConsole(msg)
+	}
+}
+
+// tick refreshes open views every second until stop closes or all hide.
 func (s *boardServer) tick(stop <-chan struct{}) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
@@ -619,11 +825,12 @@ func (s *boardServer) tick(stop <-chan struct{}) {
 			return
 		case <-t.C:
 			s.mu.Lock()
-			vis := s.visible
+			vis := s.visible || s.consoleVisible
 			s.mu.Unlock()
 			if !vis {
 				return
 			}
+			s.pushThemeIfChanged()
 			s.push()
 		}
 	}
@@ -658,7 +865,7 @@ func (s *boardServer) retireLocked() {
 		s.lingerTimer.Stop()
 		s.lingerTimer = nil
 	}
-	if s.tickStop != nil {
+	if !s.consoleVisible && s.tickStop != nil {
 		close(s.tickStop)
 		s.tickStop = nil
 	}
@@ -666,7 +873,9 @@ func (s *boardServer) retireLocked() {
 	s.childIn = nil
 	s.child = nil
 	s.lastSent = nil
-	s.retired = true
+	if !s.consoleVisible && s.console == nil {
+		s.retired = true
+	}
 	s.mu.Unlock()
 	if childIn != nil {
 		_ = childIn.Close()
@@ -684,8 +893,9 @@ type boardAction struct {
 	Names  []string `json:"names"`
 	For    int64    `json:"for"`
 	Reason string   `json:"reason"`
-	Keys   []string `json:"keys"`
-	Tab    string   `json:"tab"`
+	Keys    []string `json:"keys"`
+	Tab     string   `json:"tab"`
+	Enabled bool     `json:"enabled"`
 	// Opening and Bar come with closing and hidden: which show the panel
 	// speaks of, and whether a press on the bar closed it.
 	Opening int64 `json:"opening"`
@@ -697,10 +907,12 @@ type boardAction struct {
 // so the request window (or the phone) asks for the touch as always.
 func (s *boardServer) act(m boardAction) {
 	result := func(ok bool, text string) {
-		s.send(map[string]any{"type": "result", "id": m.ID, "ok": ok, "text": text})
+		msg := map[string]any{"type": "result", "id": m.ID, "ok": ok, "text": text}
+		s.send(msg)
+		s.sendConsole(msg)
 		s.mu.Lock()
 		s.lastSent = nil
-		if !ok && !s.visible {
+		if !ok && !s.visible && !s.consoleVisible {
 			s.notice = text
 		}
 		s.mu.Unlock()
@@ -746,12 +958,30 @@ func (s *boardServer) act(m boardAction) {
 			return
 		}
 		result(true, grantedText(out, m.Names, dur))
-	case "dismiss":
+	case "dismiss", "dismiss_blocked":
 		if err := board.Dismiss(s.p.BoardDismissed(), m.Keys...); err != nil {
 			result(false, err.Error())
 			return
 		}
 		result(true, "Dismissed")
+	case "fence_toggle":
+		arg := "off"
+		if m.Enabled {
+			arg = "on"
+		}
+		if _, err := runSelf("fence", arg); err != nil {
+			result(false, "Could not toggle fence: "+err.Error())
+			return
+		}
+		result(true, "Fence default: "+arg)
+	case "open_console":
+		tab := m.Tab
+		if tab != "" && !contains(consoleTabs, tab) {
+			tab = "zones"
+		}
+		if err := s.showConsole(tab); err != nil {
+			result(false, "Could not open Trust Console: "+err.Error())
+		}
 	}
 }
 

@@ -13,6 +13,8 @@ import (
 // drawers' shared one (bar-anchor's palette and look.css, built into
 // ui.html). Empty fields keep the panel's defaults.
 type Theme struct {
+	// Name is the active Lamproom theme slug (nord, paper, etc.).
+	Name string `json:"name,omitempty"`
 	// Font is the font family every drawer uses, from bar-anchor's
 	// style.css.
 	Font string `json:"font,omitempty"`
@@ -155,19 +157,25 @@ type lamproomThemeDoc struct {
 
 // LoadPalette reads CSS custom property overrides from a Lamproom theme.json.
 func LoadPalette(path string) (vars map[string]string, light bool) {
+	vars, light, _ = loadPaletteWithName(path)
+	return vars, light
+}
+
+func loadPaletteWithName(path string) (vars map[string]string, light bool, name string) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, false
+		return nil, false, ""
 	}
 	var doc lamproomThemeDoc
 	if err := json.Unmarshal(b, &doc); err != nil {
-		return nil, false
+		return nil, false, ""
 	}
 	if len(doc.Colors) == 0 {
-		return nil, doc.Light
+		return nil, doc.Light, strings.TrimSpace(doc.Theme)
 	}
 	keys := map[string]string{
 		"panel_rgba":   "--panel",
+		"rail":         "--rail",
 		"border":       "--border",
 		"tile":         "--tile",
 		"tile_hover":   "--tile-hover",
@@ -202,9 +210,9 @@ func LoadPalette(path string) (vars map[string]string, light bool) {
 		}
 	}
 	if len(out) == 0 {
-		return nil, doc.Light
+		return nil, doc.Light, strings.TrimSpace(doc.Theme)
 	}
-	return out, doc.Light
+	return out, doc.Light, strings.TrimSpace(doc.Theme)
 }
 
 // LoadDrawer reads suite-wide drawer config from a Lamproom theme.json.
@@ -260,7 +268,7 @@ func LoadThemeWithPalette(drawersCSS, userCSS, paletteJSON string) Theme {
 	css, _ := os.ReadFile(drawersCSS)
 	t.Font = DrawerFont(string(css))
 	if paletteJSON != "" {
-		t.Vars, t.Light = LoadPalette(paletteJSON)
+		t.Vars, t.Light, t.Name = loadPaletteWithName(paletteJSON)
 		t.Drawer = LoadDrawer(paletteJSON)
 	}
 	// The stylesheet goes on top of the config, as it does for GTK.

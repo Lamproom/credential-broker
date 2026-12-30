@@ -22,12 +22,17 @@ import (
 	"github.com/Lamproom/credential-broker/internal/audit"
 	"github.com/Lamproom/credential-broker/internal/board"
 	"github.com/Lamproom/credential-broker/internal/config"
+	"github.com/Lamproom/credential-broker/internal/fence"
 	"github.com/Lamproom/credential-broker/internal/paths"
 	"github.com/Lamproom/credential-broker/internal/vault"
+	"github.com/Lamproom/credential-broker/internal/zone"
 )
 
 // boardTabs are the panel's tabs, for --tab.
 var boardTabs = []string{"live", "asks", "register", "vault"}
+
+// consoleTabs are the Tier 5 Trust Console tabs, for broker console --tab.
+var consoleTabs = []string{"zones", "live", "register", "blocked", "policy"}
 
 func newBarCmd() *cobra.Command {
 	var once bool
@@ -802,6 +807,31 @@ func boardSnapshot(p paths.Paths) (board.Snapshot, *board.Config, error) {
 	in.Asks = board.ReadAsks(p.AsksDir(), now, brokerAlive)
 	in.Dismissed = board.LoadDismissed(p.BoardDismissed())
 	in.Locked = loadLockedState(p, in.Log, now)
+	pol, _ := zone.Load(p.ZonesConfig())
+	if pol == nil {
+		pol = zone.DefaultPolicy()
+	}
+	in.Zones = pol
+	fcap := fence.Probe()
+	_, hasState, _ := fence.LoadState(p.FenceModeFile())
+	fsrc := "policy"
+	if env := os.Getenv("BROKER_FENCE"); env == "1" || env == "true" {
+		fsrc = "env"
+	} else if hasState {
+		fsrc = "runtime"
+	}
+	in.Fence = board.FenceStatus{
+		Enabled:     fence.EffectiveEnabled(false, false, false, pol, p.FenceModeFile()),
+		Source:      fsrc,
+		Backend:     pol.Fence.Backend,
+		Bwrap:       fcap.Bwrap,
+		Landlock:    fcap.Landlock,
+		LandlockABI: fcap.LandlockABI,
+	}
+	in.Hygiene = board.HygieneStatus{
+		Git:     zone.InspectGitHygiene(in.Home, filepath.Join(in.Home, "Sites")),
+		Browser: board.LoadBrowserRouting(in.Home),
+	}
 	return board.Build(in), cfg, nil
 }
 
@@ -884,14 +914,15 @@ func lastLineString(s string) string { return string(lastLine([]byte(s))) }
 
 func newBoardCmd() *cobra.Command {
 	var tab string
-	var center, asJSON bool
+	var center, asJSON, window bool
 	c := &cobra.Command{
 		Use:   "board [--tab TAB]",
 		Short: "Open or close the Signal Box panel from the bar icon",
 		Long: "board toggles Signal Box, the panel behind the lamp in your bar: what is\n" +
 			"live, the requests open or missed, the day's activity, and the vault's\n" +
 			"loose ends. When opened from Gantry or Hyprland it springs out of the icon you clicked;\n" +
-			"elsewhere it opens centered. --json prints what it shows instead, for scripts.\n" +
+			"elsewhere it opens centered. --window opens the Tier 5 Trust Console window.\n" +
+			"--json prints what it shows instead, for scripts.\n" +
 			"Settings are in board.toml beside config.json.",
 		GroupID: groupHuman,
 		Args:    usageArgs(cobra.NoArgs),
@@ -908,6 +939,9 @@ func newBoardCmd() *cobra.Command {
 				enc := json.NewEncoder(c.OutOrStdout())
 				enc.SetEscapeHTML(false)
 				return enc.Encode(snap)
+			}
+			if window {
+				return openConsole(p, tab)
 			}
 			if tab != "" && !contains(boardTabs, tab) {
 				return agenterr.New(agenterr.Usage, "--tab is %q, want one of %s", tab, strings.Join(boardTabs, ", "))
@@ -942,9 +976,52 @@ func newBoardCmd() *cobra.Command {
 	}
 	c.Flags().StringVar(&tab, "tab", "", "open on this tab: "+strings.Join(boardTabs, ", "))
 	c.Flags().BoolVar(&center, "center", false, "open in the middle of the screen instead of at the icon")
+	c.Flags().BoolVar(&window, "window", false, "open the Tier 5 Trust Console desktop window")
 	c.Flags().BoolVar(&asJSON, "json", false, "print what the panel shows as JSON and exit")
 	c.AddCommand(newBoardServeCmd())
 	return c
+}
+
+func newConsoleCmd() *cobra.Command {
+	var tab string
+	c := &cobra.Command{
+		Use:     "console [--tab TAB]",
+		Short:   "Open the Signal Box Tier 5 Trust Console desktop window",
+		GroupID: groupHuman,
+		Args:    usageArgs(cobra.NoArgs),
+		RunE: func(_ *cobra.Command, _ []string) error {
+			p, err := paths.Resolve()
+			if err != nil {
+				return err
+			}
+			return openConsole(p, tab)
+		},
+	}
+	c.Flags().StringVar(&tab, "tab", "", "open on this tab: "+strings.Join(consoleTabs, ", "))
+	return c
+}
+
+func openConsole(p paths.Paths, tab string) error {
+	if tab != "" && !contains(consoleTabs, tab) {
+		return agenterr.New(agenterr.Usage, "--tab is %q, want one of %s", tab, strings.Join(consoleTabs, ", "))
+	}
+	if runtime.GOOS != "linux" {
+		return errors.New("the Signal Box Trust Console runs on Linux with Wayland for now")
+	}
+	req := boardRequest{Cmd: "open_console", Tab: tab}
+	_, err := boardCall(p.BoardSocket(), req)
+	if err == nil {
+		return nil
+	}
+	var said *boardReplyError
+	if errors.As(err, &said) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return err
+	}
+	if err := startBoardServer(p); err != nil {
+		return err
+	}
+	_, err = boardCall(p.BoardSocket(), req)
+	return err
 }
 
 func contains(list []string, s string) bool {

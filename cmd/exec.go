@@ -15,16 +15,18 @@ import (
 
 	"github.com/Lamproom/credential-broker/internal/agenterr"
 	"github.com/Lamproom/credential-broker/internal/audit"
+	"github.com/Lamproom/credential-broker/internal/fence"
 	"github.com/Lamproom/credential-broker/internal/keyring"
+	"github.com/Lamproom/credential-broker/internal/paths"
 	"github.com/Lamproom/credential-broker/internal/proc"
 	"github.com/Lamproom/credential-broker/internal/redact"
 	"github.com/Lamproom/credential-broker/internal/vault"
 )
 
 func newExecCmd() *cobra.Command {
-	var request bool
-	var reason string
-	var copyTo []string
+	var request, allowCrossZone, useFence, noFence bool
+	var reason, fenceBackend string
+	var copyTo, fenceRO, fenceRW []string
 	c := &cobra.Command{
 		Use:   "exec NAME... -- CMD [ARGS...]",
 		Short: "Run CMD with secrets in its environment, redacting its output",
@@ -55,6 +57,55 @@ func newExecCmd() *cobra.Command {
 				return err
 			}
 			e.Tier = tierOf(v, names)
+
+			if allowCrossZone {
+				if err := requireTTY(c.InOrStdin(), "broker exec --allow-cross-zone "+strings.Join(names, " ")+" -- "+strings.Join(argv, " ")); err != nil {
+					record(c, e, err)
+					return err
+				}
+			}
+			cwd, _ := os.Getwd()
+			zres, pol, zerr := checkZonesAccess(v, names, cwd, os.Getpid(), allowCrossZone)
+			if zerr != nil {
+				record(c, e, zerr)
+				return zerr
+			}
+			e.ContextZone = zres.ContextZone
+			e.Zone = zres.SecretZone
+			if !zres.Allowed {
+				err = &agenterr.Error{
+					Code:    agenterr.ZoneBlocked,
+					Names:   zres.Blocked,
+					Message: zres.Reason,
+				}
+				record(c, e, err)
+				return err
+			}
+
+			var plan *fence.Plan
+			p, _ := paths.Resolve()
+			fenceOn := fence.EffectiveEnabled(c.Flags().Changed("fence"), useFence, noFence, pol, p.FenceModeFile())
+			if fenceOn {
+				home, _ := os.UserHomeDir()
+				plan, err = fence.BuildPlan(fence.Options{
+					Cwd:     cwd,
+					Home:    home,
+					Backend: fenceBackend,
+					Policy:  pol,
+					ExtraRO: fenceRO,
+					ExtraRW: fenceRW,
+				})
+				e.Fence = true
+				if plan != nil {
+					e.FenceBackend = plan.Backend
+					e.FenceRoot = plan.RepoRoot
+				}
+				if err != nil {
+					record(c, e, err)
+					return err
+				}
+			}
+
 			secrets, err := resolve(v, names)
 			if request && err != nil && agenterr.From(err).Code == agenterr.NoGrant {
 				var ttl time.Duration
@@ -71,7 +122,7 @@ func newExecCmd() *cobra.Command {
 				return err
 			}
 			started := time.Now()
-			err = runChild(c, argv, secrets)
+			err = runChild(c, argv, secrets, plan)
 			e.CopyTo, e.Reason = nil, ""
 			recordExit(c, e, err, time.Since(started))
 			return err
@@ -80,6 +131,12 @@ func newExecCmd() *cobra.Command {
 	c.Flags().BoolVar(&request, "request", false, "ask the human for missing grants in a desktop window, then run")
 	c.Flags().StringVar(&reason, "reason", "", "why you need them: logged, and shown to the human with --request")
 	c.Flags().StringArrayVar(&copyTo, "copy-to", nil, "record that CMD copies the secrets to DEST, e.g. host:/path (repeatable)")
+	c.Flags().BoolVar(&allowCrossZone, "allow-cross-zone", false, "override a trust-zone block (requires a human at a terminal)")
+	c.Flags().BoolVar(&useFence, "fence", false, "run CMD inside the Linux sandbox (bwrap or Landlock)")
+	c.Flags().BoolVar(&noFence, "no-fence", false, "disable the sandbox even if default is on")
+	c.Flags().StringVar(&fenceBackend, "fence-backend", "", "sandbox backend: auto, bwrap, or landlock")
+	c.Flags().StringArrayVar(&fenceRO, "fence-ro", nil, "extra read-only path for --fence (repeatable)")
+	c.Flags().StringArrayVar(&fenceRW, "fence-rw", nil, "extra read-write path for --fence (repeatable)")
 	return c
 }
 
@@ -195,7 +252,7 @@ func clearValues(rs []resolved) {
 // runChild runs argv with the secrets added to its environment, redacting
 // private values from whichever of stdout and stderr is not a terminal,
 // and returns the child's exit status as an exitStatus.
-func runChild(c *cobra.Command, argv []string, secrets []resolved) error {
+func runChild(c *cobra.Command, argv []string, secrets []resolved, plan *fence.Plan) error {
 	// Values go only into the child's environment: never argv, never disk.
 	env := os.Environ()
 	var private []redact.Secret
@@ -205,7 +262,19 @@ func runChild(c *cobra.Command, argv []string, secrets []resolved) error {
 			private = append(private, redact.Secret{Name: s.Name, Value: s.value})
 		}
 	}
-	child := exec.Command(argv[0], argv[1:]...)
+	var child *exec.Cmd
+	cleanup := func() {}
+	if plan != nil {
+		var err error
+		child, cleanup, err = fence.Command(plan, argv)
+		if err != nil {
+			clearValues(secrets)
+			return err
+		}
+	} else {
+		child = exec.Command(argv[0], argv[1:]...)
+	}
+	defer cleanup()
 	child.Env = env
 	child.Stdin = c.InOrStdin()
 	stdout := redactUnlessTTY(c.OutOrStdout(), private)

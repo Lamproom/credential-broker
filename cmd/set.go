@@ -16,7 +16,7 @@ import (
 
 func newSetCmd() *cobra.Command {
 	var public, private, fromStdin bool
-	var desc string
+	var desc, zoneName string
 	c := &cobra.Command{
 		Use:     "set NAME",
 		Short:   "Store a secret from a hidden prompt or stdin",
@@ -51,6 +51,9 @@ func newSetCmd() *cobra.Command {
 			if c.Flags().Changed("desc") {
 				opts.Description = &desc
 			}
+			if c.Flags().Changed("zone") {
+				opts.Zone = &zoneName
+			}
 			s, err := v.Set(name, value, opts)
 			if err != nil {
 				return err
@@ -73,6 +76,7 @@ func newSetCmd() *cobra.Command {
 	c.Flags().BoolVar(&public, "public", false, "store in the public tier (no touch, not redacted)")
 	c.Flags().BoolVar(&private, "private", false, "move an existing public secret to the private tier")
 	c.Flags().StringVar(&desc, "desc", "", "one-line description of what the secret is for")
+	c.Flags().StringVar(&zoneName, "zone", "", "trust zone for this secret: work, personal, or shared")
 	c.Flags().BoolVar(&fromStdin, "stdin", false, "read the value from stdin instead of a prompt")
 	return c
 }

@@ -24,6 +24,7 @@ const (
 	nerdKey    = "\U000F0306"
 	nerdLocked = "\U000F033E"
 	nerdOpen   = "\U000F033F"
+	nerdAlarm  = "\U000F0026"
 )
 
 var unicodeSlices = []string{"◔", "◔", "◑", "◑", "◕", "◕", "●", "●"}
@@ -48,6 +49,12 @@ func Bar(l Lamp, cfg *Config) BarOutput {
 	case "open":
 		out.Text = open
 		out.Percentage = int(math.Round(l.Frac * 100))
+	case "alarm":
+		if cfg.Bar.Glyphs == "unicode" {
+			out.Text = "⚠"
+		} else {
+			out.Text = nerdAlarm
+		}
 	default:
 		i := int(math.Ceil(l.Frac*8)) - 1
 		out.Text = slices[min(max(i, 0), 7)]

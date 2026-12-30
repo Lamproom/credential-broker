@@ -10,6 +10,7 @@ import (
 
 	"github.com/Lamproom/credential-broker/internal/audit"
 	"github.com/Lamproom/credential-broker/internal/vault"
+	"github.com/Lamproom/credential-broker/internal/zone"
 )
 
 // Input is everything a Snapshot is worked out from. The caller gathers
@@ -34,6 +35,12 @@ type Input struct {
 	Dismissed     Dismissed
 	Locked        *Locked
 	Config        *Config
+	// Zones is the loaded work/personal trust-zone policy (optional).
+	Zones *zone.Policy
+	// Fence is the active sandbox capability and runtime toggle status.
+	Fence FenceStatus
+	// Hygiene holds git firewall and browser profile routing checks.
+	Hygiene HygieneStatus
 	// Alive reports whether a broker pid is still running, for runs the
 	// log has no exit for yet. Nil treats them all as finished.
 	Alive func(pid int) bool
@@ -61,9 +68,62 @@ type Snapshot struct {
 	Asks     []AskRow    `json:"asks"`
 	Missed   []MissedRow `json:"missed"`
 	Today    Today       `json:"today"`
-	Register Register    `json:"register"`
-	Vault    VaultView   `json:"vault"`
-	Bundles  []BundleRow `json:"bundles"`
+	Register Register      `json:"register"`
+	Vault    VaultView     `json:"vault"`
+	Bundles  []BundleRow   `json:"bundles"`
+	Blocked  []BlockedRow  `json:"blocked"`
+	Zones    ZoneView      `json:"zones"`
+	Fence    FenceStatus   `json:"fence"`
+	Hygiene  HygieneStatus `json:"hygiene"`
+}
+
+// BlockedRow is an undismissed zone_blocked or fence_blocked event in the last 24h.
+type BlockedRow struct {
+	Key          string    `json:"key"`
+	TS           time.Time `json:"ts"`
+	Kind         string    `json:"kind"` // zone_blocked or fence_blocked
+	Names        []string  `json:"names,omitempty"`
+	Who          string    `json:"who"`
+	Chain        []string  `json:"chain,omitempty"`
+	Cwd          string    `json:"cwd,omitempty"`
+	Cmd          string    `json:"cmd,omitempty"`
+	ContextZone  string    `json:"context_zone,omitempty"`
+	SecretZone   string    `json:"secret_zone,omitempty"`
+	FenceBackend string    `json:"fence_backend,omitempty"`
+	FenceRoot    string    `json:"fence_root,omitempty"`
+	Reason       string    `json:"reason,omitempty"`
+}
+
+// ZoneView holds the work vs personal zone matrix for Tier 5 Open Mode.
+type ZoneView struct {
+	Mode          string        `json:"mode"`
+	Exists        bool          `json:"exists"`
+	Source        string        `json:"source,omitempty"`
+	Work          ZoneSummary   `json:"work"`
+	Personal      ZoneSummary   `json:"personal"`
+	SharedCount   int           `json:"shared_count"`
+	UntaggedCount int           `json:"untagged_count"`
+	Matrix        ZoneMatrix    `json:"matrix"`
+	Policy        *zone.Policy  `json:"policy,omitempty"`
+	SharedNames   []string      `json:"shared_names"`
+	UntaggedNames []string      `json:"untagged_names"`
+}
+
+type ZoneSummary struct {
+	GitEmail      string   `json:"git_email,omitempty"`
+	ChromeProfile string   `json:"chrome_profile,omitempty"`
+	GitRemotes    []string `json:"git_remotes,omitempty"`
+	Paths         []string `json:"paths,omitempty"`
+	TotalSecrets  int      `json:"total_secrets"`
+	LiveSecrets   int      `json:"live_secrets"`
+	SecretNames   []string `json:"secret_names"`
+}
+
+type ZoneMatrix struct {
+	WorkToWork         int `json:"work_to_work"`
+	WorkToPersonal     int `json:"work_to_personal"`
+	PersonalToWork     int `json:"personal_to_work"`
+	PersonalToPersonal int `json:"personal_to_personal"`
 }
 
 // BuildNoVault returns a calm empty snapshot for a machine before broker init.
@@ -84,6 +144,8 @@ func BuildNoVault(host string, cfg *Config, now time.Time) Snapshot {
 		Asks:     []AskRow{},
 		Missed:   []MissedRow{},
 		Bundles:  []BundleRow{},
+		Blocked:  []BlockedRow{},
+		Zones:    ZoneView{Mode: zone.ModeOff, Work: ZoneSummary{SecretNames: []string{}}, Personal: ZoneSummary{SecretNames: []string{}}, SharedNames: []string{}, UntaggedNames: []string{}},
 		Register: Register{Strip: []StripMark{}, Episodes: []Episode{}},
 		Vault:    VaultView{Rows: []VaultRow{}},
 	}
@@ -113,6 +175,7 @@ type GrantRow struct {
 	LastUsed *time.Time `json:"last_used,omitempty"`
 	Spark    []int      `json:"spark"`
 	Changed  bool       `json:"changed,omitempty"`
+	Zone     string     `json:"zone,omitempty"`
 }
 
 type AskRow struct {
@@ -161,18 +224,24 @@ type StripMark struct {
 // miss, denial or revoke. Kind is run, grant, missed, denied, revoke,
 // lock, or change.
 type Episode struct {
-	Start  time.Time `json:"start"`
-	End    time.Time `json:"end"`
-	Kind   string    `json:"kind"`
-	Names  []string  `json:"names"`
-	Who    string    `json:"who,omitempty"`
-	Cwd    string    `json:"cwd,omitempty"`
-	Cmd    string    `json:"cmd,omitempty"`
-	Runs   int       `json:"runs,omitempty"`
-	Failed int       `json:"failed,omitempty"`
-	Why    string    `json:"why,omitempty"`
-	Detail string    `json:"detail,omitempty"`
-	Live   bool      `json:"live,omitempty"`
+	Start        time.Time `json:"start"`
+	End          time.Time `json:"end"`
+	Kind         string    `json:"kind"`
+	Names        []string  `json:"names"`
+	Who          string    `json:"who,omitempty"`
+	Chain        []string  `json:"chain,omitempty"`
+	Cwd          string    `json:"cwd,omitempty"`
+	Cmd          string    `json:"cmd,omitempty"`
+	Runs         int       `json:"runs,omitempty"`
+	Failed       int       `json:"failed,omitempty"`
+	Why          string    `json:"why,omitempty"`
+	Detail       string    `json:"detail,omitempty"`
+	Live         bool      `json:"live,omitempty"`
+	ContextZone  string    `json:"context_zone,omitempty"`
+	SecretZone   string    `json:"secret_zone,omitempty"`
+	Fence        bool      `json:"fence,omitempty"`
+	FenceBackend string    `json:"fence_backend,omitempty"`
+	FenceRoot    string    `json:"fence_root,omitempty"`
 }
 
 type VaultView struct {
@@ -187,6 +256,7 @@ type VaultView struct {
 type VaultRow struct {
 	Name        string     `json:"name"`
 	Tier        string     `json:"tier"`
+	Zone        string     `json:"zone,omitempty"`
 	Description string     `json:"description,omitempty"`
 	Runs        int        `json:"runs"`
 	LastUsed    *time.Time `json:"last_used,omitempty"`
@@ -271,6 +341,7 @@ func Build(in Input) Snapshot {
 	if cfg == nil {
 		cfg = &Config{}
 		cfg.Defaults()
+		in.Config = cfg
 	}
 	now := in.Now
 	s := Snapshot{Now: now, Host: in.Host, Zone: in.Zone, Device: in.Device}
@@ -285,8 +356,12 @@ func Build(in Input) Snapshot {
 	s.Grants = grantRows(in, names, false)
 	s.Asks = askRows(in)
 	s.Missed = missedRows(in)
+	s.Blocked = blockedRows(in)
 	s.Register, s.Today = register(in)
 	s.Vault = vaultView(in)
+	s.Zones = buildZoneView(in, s.Grants)
+	s.Fence = in.Fence
+	s.Hygiene = in.Hygiene
 	for _, b := range cfg.Bundle {
 		members := b.Members(names)
 		if len(members) == 0 {
@@ -313,6 +388,21 @@ func Build(in Input) Snapshot {
 	}
 	if s.Bundles == nil {
 		s.Bundles = []BundleRow{}
+	}
+	if s.Blocked == nil {
+		s.Blocked = []BlockedRow{}
+	}
+	if s.Zones.Work.SecretNames == nil {
+		s.Zones.Work.SecretNames = []string{}
+	}
+	if s.Zones.Personal.SecretNames == nil {
+		s.Zones.Personal.SecretNames = []string{}
+	}
+	if s.Zones.SharedNames == nil {
+		s.Zones.SharedNames = []string{}
+	}
+	if s.Zones.UntaggedNames == nil {
+		s.Zones.UntaggedNames = []string{}
 	}
 	if s.Register.Strip == nil {
 		s.Register.Strip = []StripMark{}
@@ -348,6 +438,7 @@ func BuildLamp(in Input) Lamp {
 	s.Grants = grantRows(in, nil, true)
 	s.Asks = askRows(in)
 	s.Missed = missedRows(in)
+	s.Blocked = blockedRows(in)
 	hasLive := false
 	for _, g := range s.Grants {
 		if !g.Changed {
@@ -441,6 +532,9 @@ func grantRows(in Input, vaultNames []string, lampOnly bool) []GrantRow {
 		if r.Total <= 0 {
 			r.Total = 1
 		}
+		if !lampOnly && in.Zones != nil {
+			r.Zone = grantZone(in, r.Names)
+		}
 		start := 0
 		if gr.src >= 0 {
 			start = gr.src + 1
@@ -507,6 +601,151 @@ func grantRows(in Input, vaultNames []string, lampOnly bool) []GrantRow {
 		return rows[i].Expires.Before(rows[j].Expires)
 	})
 	return rows
+}
+
+func grantZone(in Input, names []string) string {
+	var hasWork, hasPers, hasShared bool
+	byName := map[string]vault.Secret{}
+	for _, s := range in.Secrets {
+		byName[s.Name] = s
+	}
+	for _, n := range names {
+		s, ok := byName[n]
+		if !ok {
+			s = vault.Secret{Name: n}
+		}
+		z, _ := in.Zones.SecretZone(s)
+		switch z {
+		case zone.Work:
+			hasWork = true
+		case zone.Personal:
+			hasPers = true
+		case zone.Shared:
+			hasShared = true
+		}
+	}
+	switch {
+	case hasWork && hasPers:
+		return "mixed"
+	case hasWork:
+		return zone.Work
+	case hasPers:
+		return zone.Personal
+	case hasShared:
+		return zone.Shared
+	default:
+		return ""
+	}
+}
+
+func blockedRows(in Input) []BlockedRow {
+	cutoff := in.Now.Add(-24 * time.Hour)
+	var out []BlockedRow
+	for i := len(in.Log) - 1; i >= 0; i-- {
+		e := in.Log[i]
+		if e.TS.Before(cutoff) {
+			break
+		}
+		if e.Error != "zone_blocked" && e.Error != "fence_blocked" {
+			continue
+		}
+		key := "blk:" + e.TS.UTC().Format(time.RFC3339Nano) + ":" + e.Error
+		if in.Dismissed[key] {
+			continue
+		}
+		out = append(out, BlockedRow{
+			Key:          key,
+			TS:           e.TS,
+			Kind:         e.Error,
+			Names:        e.Names,
+			Who:          Who(e.Ancestry, e.Action),
+			Chain:        e.Ancestry,
+			Cwd:          Short(e.Cwd, in.Home),
+			Cmd:          e.Cmd,
+			ContextZone:  e.ContextZone,
+			SecretZone:   e.Zone,
+			FenceBackend: e.FenceBackend,
+			FenceRoot:    Short(e.FenceRoot, in.Home),
+			Reason:       e.Reason,
+		})
+	}
+	return out
+}
+
+func buildZoneView(in Input, grants []GrantRow) ZoneView {
+	zv := ZoneView{
+		Mode:          zone.ModeOff,
+		Work:          ZoneSummary{SecretNames: []string{}},
+		Personal:      ZoneSummary{SecretNames: []string{}},
+		SharedNames:   []string{},
+		UntaggedNames: []string{},
+	}
+	if in.Zones != nil {
+		zv.Mode = in.Zones.Mode
+		zv.Exists = in.Zones.Exists
+		zv.Source = in.Zones.Source
+		zv.Policy = in.Zones
+		if w, ok := in.Zones.Context[zone.Work]; ok {
+			zv.Work.GitEmail = w.GitEmail
+			zv.Work.ChromeProfile = w.ChromeProfile
+			zv.Work.GitRemotes = w.GitRemotes
+			zv.Work.Paths = w.Paths
+		}
+		if p, ok := in.Zones.Context[zone.Personal]; ok {
+			zv.Personal.GitEmail = p.GitEmail
+			zv.Personal.ChromeProfile = p.ChromeProfile
+			zv.Personal.GitRemotes = p.GitRemotes
+			zv.Personal.Paths = p.Paths
+		}
+	}
+	live := map[string]bool{}
+	for _, g := range grants {
+		if !g.Changed {
+			for _, n := range g.Names {
+				live[n] = true
+			}
+		}
+	}
+	for _, s := range in.Secrets {
+		z, _ := in.Zones.SecretZone(s)
+		switch z {
+		case zone.Work:
+			zv.Work.TotalSecrets++
+			zv.Work.SecretNames = append(zv.Work.SecretNames, s.Name)
+			if live[s.Name] {
+				zv.Work.LiveSecrets++
+			}
+		case zone.Personal:
+			zv.Personal.TotalSecrets++
+			zv.Personal.SecretNames = append(zv.Personal.SecretNames, s.Name)
+			if live[s.Name] {
+				zv.Personal.LiveSecrets++
+			}
+		case zone.Shared:
+			zv.SharedCount++
+			zv.SharedNames = append(zv.SharedNames, s.Name)
+		default:
+			zv.UntaggedCount++
+			zv.UntaggedNames = append(zv.UntaggedNames, s.Name)
+		}
+	}
+	since := in.Now.Add(-24 * time.Hour)
+	for _, e := range in.Log {
+		if e.TS.Before(since) || (e.Action != audit.Exec && e.Action != audit.Request) {
+			continue
+		}
+		switch {
+		case e.ContextZone == zone.Work && e.Zone == zone.Work && e.OK:
+			zv.Matrix.WorkToWork++
+		case e.ContextZone == zone.Work && (e.Zone == zone.Personal || e.Zone == "mixed") && e.Error == "zone_blocked":
+			zv.Matrix.WorkToPersonal++
+		case e.ContextZone == zone.Personal && (e.Zone == zone.Work || e.Zone == "mixed") && e.Error == "zone_blocked":
+			zv.Matrix.PersonalToWork++
+		case e.ContextZone == zone.Personal && e.Zone == zone.Personal && e.OK:
+			zv.Matrix.PersonalToPersonal++
+		}
+	}
+	return zv
 }
 
 func bundleOf(cfg *Config, vaultNames, names []string) string {
@@ -641,6 +880,29 @@ func register(in Input) (Register, Today) {
 		local := e.TS.In(in.Now.Location())
 		who := Who(e.Ancestry, e.Action)
 		switch {
+		case e.Error == "zone_blocked" || e.Error == "fence_blocked":
+			reg.Strip = append(reg.Strip, StripMark{e.TS.Unix(), "blocked"})
+			eps = append(eps, &Episode{
+				Start: e.TS, End: e.TS, Kind: "blocked", Names: e.Names,
+				Who: who, Chain: e.Ancestry, Cwd: Short(e.Cwd, in.Home), Cmd: e.Cmd,
+				Why: e.Error, ContextZone: e.ContextZone, SecretZone: e.Zone,
+				Fence: e.Fence, FenceBackend: e.FenceBackend, FenceRoot: Short(e.FenceRoot, in.Home),
+				Detail: e.Reason,
+			})
+		case e.Action == audit.Fence:
+			reg.Strip = append(reg.Strip, StripMark{e.TS.Unix(), "fence"})
+			ep := &Episode{
+				Start: e.TS, End: e.TS, Kind: "fence", Who: who, Chain: e.Ancestry,
+				Cwd: Short(e.Cwd, in.Home), Cmd: e.Cmd, ContextZone: e.ContextZone,
+				Fence: true, FenceBackend: e.FenceBackend, FenceRoot: Short(e.FenceRoot, in.Home),
+			}
+			if e.OK {
+				ep.Runs = 1
+			} else {
+				ep.Failed = 1
+				ep.Why = e.Error
+			}
+			eps = append(eps, ep)
 		case e.Action == audit.Exec:
 			if e.OK {
 				reg.Strip = append(reg.Strip, StripMark{e.TS.Unix(), "run"})
@@ -651,7 +913,11 @@ func register(in Input) (Register, Today) {
 			k := runKey{strings.Join(e.Names, ","), e.Cwd, who}
 			ep := current[k]
 			if ep == nil || e.TS.Sub(ep.End) > episodeGap {
-				ep = &Episode{Start: e.TS, End: e.TS, Kind: "run", Names: e.Names, Who: who, Cwd: Short(e.Cwd, in.Home), Cmd: e.Cmd}
+				ep = &Episode{
+					Start: e.TS, End: e.TS, Kind: "run", Names: e.Names, Who: who, Chain: e.Ancestry,
+					Cwd: Short(e.Cwd, in.Home), Cmd: e.Cmd, ContextZone: e.ContextZone, SecretZone: e.Zone,
+					Fence: e.Fence, FenceBackend: e.FenceBackend, FenceRoot: Short(e.FenceRoot, in.Home),
+				}
 				current[k] = ep
 				eps = append(eps, ep)
 			}
@@ -704,8 +970,8 @@ func register(in Input) (Register, Today) {
 		eps = append(eps, &Episode{Start: in.Locked.At, End: in.Locked.At, Kind: "lock", Names: in.Locked.Names})
 	}
 	sort.SliceStable(eps, func(i, j int) bool { return eps[i].Start.After(eps[j].Start) })
-	if len(eps) > 40 {
-		eps = eps[:40]
+	if len(eps) > 120 {
+		eps = eps[:120]
 	}
 	for _, ep := range eps {
 		reg.Episodes = append(reg.Episodes, *ep)
@@ -800,7 +1066,8 @@ func vaultView(in Input) VaultView {
 			t := u.last
 			lastPtr = &t
 		}
-		row := VaultRow{Name: sec.Name, Tier: string(sec.Tier), Description: sec.Description, Runs: u.runs, LastUsed: lastPtr, Spark: u.spark}
+		z, _ := in.Zones.SecretZone(sec)
+		row := VaultRow{Name: sec.Name, Tier: string(sec.Tier), Zone: z, Description: sec.Description, Runs: u.runs, LastUsed: lastPtr, Spark: u.spark}
 		if sec.Tier == vault.Public {
 			v.Public++
 		} else {
@@ -902,6 +1169,14 @@ func lamp(in Input, s Snapshot) Lamp {
 			l.Tooltip += " · closes in " + Human(openGrant.Expires.Sub(now))
 		}
 		l.Tooltip += " · revoke to lock"
+	case len(s.Blocked) > 0:
+		l.Level = "alarm"
+		l.Count = len(s.Blocked)
+		b := s.Blocked[0]
+		l.Tooltip = fmt.Sprintf("%s blocked (%s)", plural(len(s.Blocked), "event"), b.Kind)
+		if len(b.Names) > 0 {
+			l.Tooltip += ": " + strings.Join(b.Names, ", ")
+		}
 	case len(s.Missed) > 0:
 		l.Level = "missed"
 		l.Tooltip = fmt.Sprintf("%s missed · click to grant or dismiss", plural(len(s.Missed), "ask"))

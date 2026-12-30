@@ -153,6 +153,23 @@ func requestGrants(c *cobra.Command, v *vault.Vault, names []string, ttl time.Du
 	if len(argv) > 0 {
 		e.Cmd = argv[0]
 	}
+	cwd, _ := os.Getwd()
+	zres, _, zerr := checkZonesAccess(v, missingNames, cwd, os.Getpid(), false)
+	if zerr != nil {
+		record(c, e, zerr)
+		return zerr
+	}
+	e.ContextZone = zres.ContextZone
+	e.Zone = zres.SecretZone
+	if !zres.Allowed {
+		err = &agenterr.Error{
+			Code:    agenterr.ZoneBlocked,
+			Names:   zres.Blocked,
+			Message: zres.Reason,
+		}
+		record(c, e, err)
+		return err
+	}
 	noWindow := func(why error) error {
 		err := &agenterr.Error{
 			Code:     agenterr.NoGrant,
@@ -503,6 +520,19 @@ func approve(req *requestFile, e *audit.Entry, stderr io.Writer) (requestResult,
 	e.Names = nil
 	for _, s := range secrets {
 		e.Names = append(e.Names, s.Name)
+	}
+	zres, _, zerr := checkZonesAccess(v, e.Names, cwd, req.PID, false)
+	if zerr != nil {
+		return res, zerr
+	}
+	e.ContextZone = zres.ContextZone
+	e.Zone = zres.SecretZone
+	if !zres.Allowed {
+		return res, &agenterr.Error{
+			Code:    agenterr.ZoneBlocked,
+			Names:   zres.Blocked,
+			Message: zres.Reason,
+		}
 	}
 	ask.Names, ask.Queued = e.Names, false
 	_ = board.WriteAsk(p.AsksDir(), ask)

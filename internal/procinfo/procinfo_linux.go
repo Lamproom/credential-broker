@@ -41,3 +41,56 @@ func Exe(pid int) (string, error) { return os.Readlink(fmt.Sprintf("/proc/%d/exe
 
 // Cwd is pid's working directory.
 func Cwd(pid int) (string, error) { return os.Readlink(fmt.Sprintf("/proc/%d/cwd", pid)) }
+
+// stopCwds are session, terminal, and compositor hosts where ancestor cwd
+// walking stops so a shell started in a neutral terminal does not inherit
+// an unrelated host process's directory.
+var stopCwds = map[string]bool{
+	"systemd":   true,
+	"init":      true,
+	"niri":      true,
+	"hyprland":  true,
+	"Hyprland":  true,
+	"sway":      true,
+	"kitty":     true,
+	"alacritty": true,
+	"foot":      true,
+	"wezterm":   true,
+	"tmux":      true,
+	"t3code":    true,
+	"code":      true,
+}
+
+// AncestorCwds returns working directories of pid's ancestors up to the
+// enclosing terminal/session boundary (excluding pid itself). Duplicates are
+// collapsed in walk order (closest ancestor first).
+func AncestorCwds(pid int) []string {
+	if pid <= 0 {
+		return nil
+	}
+	_, ppid, err := parent(pid)
+	if err != nil || ppid == pid {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	cur := ppid
+	for depth := 0; cur > 1 && depth < maxDepth; depth++ {
+		comm, next, err := parent(cur)
+		if err != nil {
+			break
+		}
+		if stopCwds[comm] {
+			break
+		}
+		if cwd, err := Cwd(cur); err == nil && cwd != "" && !seen[cwd] {
+			seen[cwd] = true
+			out = append(out, cwd)
+		}
+		if next == cur {
+			break
+		}
+		cur = next
+	}
+	return out
+}

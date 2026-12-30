@@ -50,9 +50,13 @@ func protocolOut() (*os.File, error) {
 	return out, nil
 }
 
-func newWindow(html string) {
+func newWindow(html string, consoleMode bool) {
 	s := C.CString(html)
-	C.window_create(s)
+	cm := C.int(0)
+	if consoleMode {
+		cm = 1
+	}
+	C.window_create(s, cm)
 	C.free(unsafe.Pointer(s))
 }
 

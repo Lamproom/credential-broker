@@ -95,6 +95,12 @@ func (p Paths) AsksDir() string { return filepath.Join(p.Run, "asks") }
 func (p Paths) BoardConfig() string { return filepath.Join(p.Config, "board.toml") }
 func (p Paths) BoardCSS() string    { return filepath.Join(p.Config, "board.css") }
 
+// ZonesConfig holds work vs personal trust-zone and sandbox policy.
+func (p Paths) ZonesConfig() string { return filepath.Join(p.Config, "zones.toml") }
+
+// FenceModeFile persists the Signal Box runtime quick sandbox toggle for the session.
+func (p Paths) FenceModeFile() string { return filepath.Join(p.Run, "fence-mode.json") }
+
 // BoardDismissed lists the missed requests waved away on the panel, and
 // BoardLocked what the screen lock revoked. Both end with the session.
 func (p Paths) BoardDismissed() string { return filepath.Join(p.Run, "board-dismissed.json") }

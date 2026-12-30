@@ -7,15 +7,16 @@
   /* Signal Box wears the drawers' shared look, so it reads as one family
      with every other drawer in the bar: the colors are bar-anchor's palette
      (src/palette.rs) and the shapes and sizes its look.css. The "init"
-     message brings only the drawers' font from bar-anchor's style.css and
-     the user's own board.css, which goes last. */
+     message brings the drawers' font, active palette tokens, and the user's
+     own board.css, which goes last. */
   :root {
     --font: "PragmataPro Liga", monospace;
-    --panel: rgba(30, 32, 36, .96); --border: #41464e; --tile: #2a2d32; --tile-hover: #33373d;
-    --menu: #1f2226; --well: #15171a; --track: #3a3e45;
-    --fg: #c5c8c6; --bright: #eceeed; --dim: #9ea6b2; --ink: #1b1d20;
-    --accent: #88c0d0; --go: #a3be8c; --caution: #ebcb8b; --stop: #ea858e;
-    --frost: #88c0d0; --violet: #b48ead; --idle: #8a919c; --hint: #4b515b;
+    --panel: rgba(30, 32, 36, .96); --rail: #181a1e; --border: #41464e;
+    --tile: #2a2d32; --tile-hover: #33373d; --menu: #1f2226; --well: #15171a;
+    --track: #3a3e45; --fg: #c5c8c6; --bright: #eceeed; --dim: #9ea6b2;
+    --ink: #1b1d20; --accent: #88c0d0; --go: #a3be8c; --caution: #ebcb8b;
+    --burn: #e29980; --stop: #ea858e; --frost: #88c0d0; --violet: #b48ead;
+    --idle: #8a919c; --hint: #4b515b;
     --scrim-subtle: rgba(10, 12, 16, 0.26); --scrim-strong: rgba(10, 12, 16, 0.48);
   }
   * { box-sizing: border-box; }
@@ -24,85 +25,133 @@
   button { font: inherit; color: inherit; }
   :focus { outline: none; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 5px; }
-  ::-webkit-scrollbar { width: 4px; height: 4px; background: transparent; }
-  ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--fg) 18%, transparent); border-radius: 2px; }
+  ::-webkit-scrollbar { width: 5px; height: 5px; background: transparent; }
+  ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--fg) 18%, transparent); border-radius: 3px; }
   ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+  .num { font-variant-numeric: tabular-nums; }
 
+  /* Compact Drawer Mode (Tier 2, 460px) */
   #backdrop { position: fixed; inset: 0; background: transparent; transition: background-color 140ms ease; }
   #backdrop.scrim-subtle { background: var(--scrim-subtle); }
   #backdrop.scrim-strong { background: var(--scrim-strong); }
   #panel:focus, #panel:focus-visible { outline: none; }
-  /* The panel opens and closes by script (the motion section below): it
-     slides, fades and unfolds a rounded clip, and never scales. */
   #panel { position: fixed; width: 460px; display: flex; flex-direction: column; overflow: hidden;
     padding: 12px 12px 0; background: var(--menu); border: 1px solid var(--border); border-radius: 16px;
     box-shadow: 0 24px 60px rgba(0,0,0,.62), 0 0 0 1px rgba(0,0,0,.35); visibility: hidden; }
   #panel.open, #panel.closing { visibility: visible; }
-  /* Switching tabs keeps everything on screen: the new tab's body slides in
-     a few pixels from the side it came from, without fading out first. */
   main.from-right { animation: tab-right .16s cubic-bezier(.2,.8,.3,1); }
   main.from-left { animation: tab-left .16s cubic-bezier(.2,.8,.3,1); }
   @keyframes tab-right { from { opacity: .6; transform: translateX(10px); } to { opacity: 1; transform: none; } }
   @keyframes tab-left { from { opacity: .6; transform: translateX(-10px); } to { opacity: 1; transform: none; } }
 
-  header { display: flex; gap: 12px; align-items: flex-start; padding: 2px 4px 10px; }
+  header { display: flex; gap: 10px; align-items: flex-start; padding: 2px 4px 8px; }
   header .ttl { flex: 1; min-width: 0; }
-  header .name { color: var(--bright); font-weight: 700; letter-spacing: 2px; font-size: 12px; display: flex; align-items: center; gap: 9px; }
-  header .name i { width: 9px; height: 9px; border-radius: 50%; background: var(--go); }
+  header .name { color: var(--bright); font-weight: 700; letter-spacing: 2px; font-size: 12px; display: flex; align-items: center; gap: 8px; }
+  header .name i { width: 9px; height: 9px; border-radius: 50%; background: var(--go); flex: none; }
   header .meta { color: var(--dim); font-size: 11px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .head-acts { display: flex; align-items: center; gap: 6px; flex: none; }
   .chip { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; }
   .chip.quiet { background: color-mix(in srgb, var(--go) 14%, transparent); color: var(--go); }
   .chip.live { background: color-mix(in srgb, var(--frost) 14%, transparent); color: var(--frost); }
   .chip.ending, .chip.night, .chip.asking, .chip.missed { background: color-mix(in srgb, var(--caution) 14%, transparent); color: var(--caution); }
   .chip.locked { background: color-mix(in srgb, var(--violet) 15%, transparent); color: var(--violet); }
-  .chip.open { background: color-mix(in srgb, var(--stop) 16%, transparent); color: var(--stop); }
+  .chip.open, .chip.alarm { background: color-mix(in srgb, var(--stop) 16%, transparent); color: var(--stop); }
   header .name i.live { background: var(--frost); }
   header .name i.ending, header .name i.night, header .name i.asking, header .name i.missed { background: var(--caution); }
   header .name i.locked { background: var(--violet); }
-  header .name i.open { background: var(--stop); }
+  header .name i.open, header .name i.alarm { background: var(--stop); }
 
-  nav { display: flex; gap: 2px; }
-  nav button { flex: 1; background: transparent; border: 1px solid transparent; padding: 4px 10px; border-radius: 8px; color: var(--dim); cursor: pointer; white-space: nowrap;
-    transition: background-color .2s, border-color .2s, color .2s; }
-  nav button:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 5%, transparent); }
-  nav button .n { color: var(--dim); margin-left: 5px; }
-  nav button.n-amber .n { color: var(--stop); font-weight: 700; }
-  nav button[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 12%, transparent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--bright); font-weight: 700; }
+  .quickbar { display: flex; align-items: center; gap: 8px; padding: 5px 8px; margin: 0 2px 8px;
+    background: var(--well); border: 1px solid color-mix(in srgb, var(--border) 65%, transparent); border-radius: 8px; font-size: 11px; }
+  .quickbar .grow { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+  .pill { display: inline-flex; align-items: center; gap: 5px; padding: 1px 7px; border-radius: 5px;
+    font-size: 10.5px; font-weight: 700; border: 1px solid color-mix(in srgb, var(--border) 80%, transparent); color: var(--dim); white-space: nowrap; }
+  .pill.go { color: var(--go); border-color: color-mix(in srgb, var(--go) 45%, transparent); }
+  .pill.stop { color: var(--stop); border-color: color-mix(in srgb, var(--stop) 55%, transparent); }
+  .pill.frost { color: var(--frost); border-color: color-mix(in srgb, var(--frost) 45%, transparent); }
+  .pill.caution { color: var(--caution); border-color: color-mix(in srgb, var(--caution) 50%, transparent); }
+  .pill.burn { color: var(--burn); border-color: color-mix(in srgb, var(--burn) 45%, transparent); }
+  .pill.violet { color: var(--violet); border-color: color-mix(in srgb, var(--violet) 45%, transparent); }
+
+  /* Confirmation-only toggle switch (no --ink background) */
+  .sw { display: inline-flex; align-items: center; gap: 6px; background: transparent; border: 0; padding: 0;
+    cursor: pointer; font-size: 11px; color: var(--dim); white-space: nowrap; }
+  .sw:disabled { opacity: .55; cursor: wait; }
+  .sw-track { position: relative; width: 30px; height: 16px; border-radius: 999px; background: var(--track);
+    border: 1px solid var(--border); transition: background-color 140ms, border-color 140ms; flex: none; }
+  .sw-knob { position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%;
+    background: var(--bright); transition: transform 140ms; }
+  .sw[aria-checked="true"] .sw-track { background: color-mix(in srgb, var(--go) 35%, var(--track)); border-color: var(--go); }
+  .sw[aria-checked="true"] .sw-knob { transform: translateX(14px); background: var(--go); }
+  .sw[aria-checked="true"] { color: var(--bright); }
+
+  .alert-strip { display: flex; align-items: center; gap: 8px; padding: 7px 10px; margin-bottom: 4px;
+    background: color-mix(in srgb, var(--tile) 93%, var(--stop) 7%);
+    border: 1px solid color-mix(in srgb, var(--stop) 55%, transparent);
+    border-left: 3px solid var(--stop); border-radius: 4px 11px 11px 4px; font-size: 11.5px; }
+  .alert-strip .grow { flex: 1; min-width: 0; color: var(--bright); overflow-wrap: anywhere; }
+
+  nav.drawer-tabs { display: flex; gap: 2px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+  nav.drawer-tabs button { flex: 1; background: transparent; border: 0; border-bottom: 2px solid transparent; padding: 5px 8px 6px;
+    color: var(--dim); cursor: pointer; white-space: nowrap; transition: color .16s, border-color .16s; font-size: 12px; }
+  nav.drawer-tabs button:hover { color: var(--fg); }
+  nav.drawer-tabs button .n { color: var(--dim); margin-left: 5px; font-variant-numeric: tabular-nums; }
+  nav.drawer-tabs button.n-amber .n { color: var(--stop); font-weight: 700; }
+  nav.drawer-tabs button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--bright); font-weight: 700; }
 
   main { flex: 1; overflow-y: auto; padding: 10px 0; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
   footer { padding: 8px 4px 10px; border-top: 1px solid var(--border); color: var(--dim); font-size: 11px; }
   footer b { color: var(--bright); background: var(--tile); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; font-weight: 700; font-size: 10.5px; }
 
   .tile { background: var(--tile); border: 1px solid transparent; border-radius: 11px; padding: 9px 10px;
-    transition: background-color .25s, border-color .35s; }
+    transition: background-color .2s, border-color .2s; }
   .tile:hover { background: var(--tile-hover); }
+  .tile.tint-stop { background: color-mix(in srgb, var(--tile) 93%, var(--stop) 7%);
+    border-color: color-mix(in srgb, var(--stop) 50%, transparent); border-left: 3px solid var(--stop); border-radius: 4px 11px 11px 4px; }
+  .tile.tint-caution { background: color-mix(in srgb, var(--tile) 94%, var(--caution) 6%);
+    border-color: color-mix(in srgb, var(--caution) 45%, transparent); border-left: 3px solid var(--caution); border-radius: 4px 11px 11px 4px; }
+  .tile.tint-frost { background: color-mix(in srgb, var(--tile) 94%, var(--frost) 6%);
+    border-color: color-mix(in srgb, var(--frost) 40%, transparent); border-left: 3px solid var(--frost); border-radius: 4px 11px 11px 4px; }
+  .tile.tint-go { background: color-mix(in srgb, var(--tile) 94%, var(--go) 6%);
+    border-color: color-mix(in srgb, var(--go) 40%, transparent); border-left: 3px solid var(--go); border-radius: 4px 11px 11px 4px; }
+  .tile.tint-burn { background: color-mix(in srgb, var(--tile) 93%, var(--burn) 7%);
+    border-color: color-mix(in srgb, var(--burn) 40%, transparent); border-left: 3px solid var(--burn); border-radius: 4px 11px 11px 4px; }
+
   .strip { display: flex; align-items: center; gap: 10px; background: color-mix(in srgb, var(--fg) 3%, transparent); border: 1px solid var(--border);
-    border-radius: 8px; padding: 4px 10px; font-size: 12px; }
+    border-radius: 8px; padding: 5px 10px; font-size: 12px; }
   .strip .grow { flex: 1; min-width: 0; }
   .strip b { color: var(--bright); font-weight: 400; }
-  .btn { background: transparent; border: 1px solid var(--border); border-radius: 7px; padding: 2px 10px; font-size: 11.5px; color: var(--fg); cursor: pointer; white-space: nowrap; }
-  .btn:hover { border-color: var(--accent); }
+  .btn { background: transparent; border: 1px solid var(--border); border-radius: 7px; padding: 2px 9px; font-size: 11.5px; color: var(--fg); cursor: pointer; white-space: nowrap; }
+  .btn:hover { border-color: var(--accent); color: var(--bright); }
   .btn.warn:hover { border-color: var(--stop); color: var(--stop); }
+  .btn.armed { border-color: var(--stop); color: var(--stop); background: color-mix(in srgb, var(--stop) 12%, transparent); font-weight: 700; }
   .btn.go { border-color: color-mix(in srgb, var(--go) 50%, transparent); color: var(--go); }
   .btn.go:hover { border-color: var(--go); }
+  .btn.primary { border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--accent); }
+  .btn.primary:hover { border-color: var(--accent); color: var(--bright); }
   .btn kbd { font: inherit; font-size: 10.5px; font-weight: 700; color: var(--bright); background: var(--tile); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; margin-left: 6px; }
-  .empty { text-align: center; padding: 18px 4px; font-size: 12px; color: var(--dim); }
+  .empty { text-align: center; padding: 18px 8px; font-size: 12px; color: var(--dim); }
   .empty b { display: block; color: var(--fg); font-weight: 700; margin-bottom: 4px; }
   .note { font-size: 11px; color: var(--dim); padding: 0 2px; margin: 0; }
-  .sect { font-size: 10px; letter-spacing: 1.5px; text-transform: uppercase; color: var(--dim); padding: 6px 2px 0; display: flex; justify-content: space-between; }
+  .sect { font-size: 10.5px; letter-spacing: 1.4px; text-transform: uppercase; color: var(--dim); padding: 6px 2px 0; display: flex; justify-content: space-between; align-items: center; font-weight: 700; }
+
+  .zbadge { display: inline-flex; align-items: center; padding: 0 5px; border-radius: 5px; font-size: 10.5px; font-weight: 700;
+    margin-left: 6px; border: 1px solid var(--border); background: transparent; color: var(--dim); vertical-align: 1px; white-space: nowrap; }
+  .zbadge.work { color: var(--burn); border-color: color-mix(in srgb, var(--burn) 55%, transparent); }
+  .zbadge.personal { color: var(--frost); border-color: color-mix(in srgb, var(--frost) 55%, transparent); }
+  .zbadge.shared { color: var(--go); border-color: color-mix(in srgb, var(--go) 55%, transparent); }
+  .zbadge.mixed, .zbadge.blocked { color: var(--stop); border-color: color-mix(in srgb, var(--stop) 55%, transparent); }
+  .zbadge.fence { color: var(--violet); border-color: color-mix(in srgb, var(--violet) 55%, transparent); background: var(--well); }
 
   .grant { display: grid; grid-template-columns: 44px 1fr auto; gap: 3px 11px; align-items: center; cursor: default;
-    transition: background-color .25s, border-color .35s, opacity .3s, transform .34s cubic-bezier(.5,0,.75,0); }
+    transition: background-color .2s, border-color .2s, opacity .3s, transform .34s cubic-bezier(.5,0,.75,0); }
   .grant.changed { border: 1px dashed var(--border); }
-  /* Last, so the selection shows on a tile in any state. */
-  .grant.sel, .missed.sel { background: color-mix(in srgb, var(--tile) 92%, var(--accent) 8%); border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), inset 3px 0 0 var(--accent); }
-  .grant.gone { opacity: 0; transform: translateX(36px); }
+  .grant.sel, .missed.sel, .ep.sel { background: color-mix(in srgb, var(--tile) 92%, var(--accent) 8%); border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), inset 3px 0 0 var(--accent); }
   .ring { width: 44px; height: 44px; grid-row: span 3; }
-  .ring text { font: 10px var(--font); fill: var(--bright); text-anchor: middle; dominant-baseline: central; }
-  .gnames { color: var(--fg); font-weight: 700; font-size: 13.5px; min-width: 0; overflow-wrap: anywhere; }
+  .ring text { font: 10.5px var(--font); fill: var(--bright); text-anchor: middle; dominant-baseline: central; }
+  .gnames { color: var(--fg); font-weight: 700; font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
   .gnames .bundle { display: inline-block; color: var(--frost); border: 1px solid color-mix(in srgb, var(--frost) 50%, transparent); border-radius: 5px;
     padding: 0 5px; font-size: 10.5px; font-weight: 400; margin-right: 6px; }
-  .gnames .more { color: var(--dim); font-weight: 400; }
   .gwho { grid-column: 2; color: var(--dim); font-size: 11px; min-width: 0; overflow-wrap: anywhere; }
   .gwho q, .missed .w q { color: color-mix(in srgb, var(--caution) 70%, var(--fg)); font-style: italic; quotes: none; }
   .guse { grid-column: 2; display: flex; gap: 9px; align-items: center; font-size: 11px; color: var(--dim); }
@@ -114,8 +163,8 @@
   .ask .top { display: flex; gap: 10px; align-items: baseline; }
   .ask .top b { color: var(--fg); flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .ask .cd { color: var(--caution); font-variant-numeric: tabular-nums; }
-  .kv { display: grid; grid-template-columns: 72px 1fr; gap: 3px 10px; margin: 8px 0 0; font-size: 11.5px; }
-  .kv dt { color: var(--dim); } .kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  .kv { display: grid; grid-template-columns: 94px 1fr; gap: 4px 10px; margin: 8px 0 0; font-size: 11.5px; }
+  .kv dt { color: var(--dim); } .kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; color: var(--fg); }
   .says { margin-top: 8px; border-left: 3px solid var(--caution); background: color-mix(in srgb, var(--caution) 7%, transparent); padding: 6px 9px;
     border-radius: 0 6px 6px 0; font-size: 11.5px; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
   .says small { display: block; color: var(--caution); font-size: 10.5px; }
@@ -123,34 +172,36 @@
     border: 1px solid color-mix(in srgb, var(--go) 30%, transparent); border-radius: 8px; padding: 4px 10px; font-size: 11.5px; }
   .waiting i { width: 9px; height: 9px; border-radius: 50%; background: var(--go); flex: none; animation: breathe 1.4s ease-in-out infinite; }
   @keyframes breathe { 50% { opacity: .35; } }
-  .missed { display: grid; grid-template-columns: 44px 1fr auto; gap: 2px 10px; align-items: center; font-size: 11.5px; }
+  .missed { display: grid; grid-template-columns: 46px 1fr auto; gap: 2px 10px; align-items: center; font-size: 11.5px; }
   .missed .t { color: var(--caution); grid-row: span 2; font-variant-numeric: tabular-nums; }
   .missed .n { color: var(--fg); font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
   .missed .w { grid-column: 2; color: var(--dim); min-width: 0; overflow-wrap: anywhere; }
   .missed .acts { grid-row: span 2; grid-column: 3; display: flex; flex-direction: column; gap: 5px; }
 
   .day svg { width: 100%; height: auto; display: block; }
-  .ep { display: grid; grid-template-columns: 46px 1fr; gap: 1px 10px; font-size: 11.5px; padding: 6px 10px; }
+  .ep { display: grid; grid-template-columns: 46px 1fr; gap: 1px 10px; font-size: 11.5px; padding: 7px 10px; cursor: pointer; }
   .ep .t { color: var(--dim); grid-row: span 2; font-variant-numeric: tabular-nums; }
   .ep .h { color: var(--fg); min-width: 0; overflow-wrap: anywhere; }
   .ep .h i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 7px; vertical-align: 1px; background: var(--frost); }
-  .ep .h i.k-grant { background: var(--go); } .ep .h i.k-missed { background: var(--caution); } .ep .h i.k-denied { background: var(--stop); }
-  .ep .h i.k-revoke, .ep .h i.k-lock { background: var(--violet); } .ep .h i.k-change { background: var(--idle); }
+  .ep .h i.k-grant { background: var(--go); } .ep .h i.k-missed { background: var(--caution); }
+  .ep .h i.k-denied, .ep .h i.k-blocked { background: var(--stop); }
+  .ep .h i.k-revoke, .ep .h i.k-lock, .ep .h i.k-fence { background: var(--violet); }
+  .ep .h i.k-change { background: var(--idle); }
   .ep .s { color: var(--dim); min-width: 0; overflow-wrap: anywhere; }
   .ep .s .a { color: var(--caution); } .ep .s .l { color: var(--frost); } .ep .s .r { color: var(--stop); }
 
-  .filter { display: flex; gap: 8px; align-items: center; background: var(--well); border: 1.5px solid var(--border); border-radius: 8px; min-height: 30px; padding: 0 10px; transition: border-color 140ms, box-shadow 140ms; }
-  .filter:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent); }
+  .filter { display: flex; gap: 8px; align-items: center; background: var(--well); border: 1.5px solid var(--border); border-radius: 8px; min-height: 30px; padding: 0 10px; }
+  .filter:focus-within { border-color: var(--accent); }
   .filter span { color: var(--dim); }
   .filter input { flex: 1; background: none; border: 0; color: var(--fg); font: inherit; outline: none; user-select: text; -webkit-user-select: text; }
   .filter input::placeholder { color: var(--dim); opacity: 1; }
   .vstats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
   .vstats div { background: var(--well); border: 1px solid color-mix(in srgb, var(--border) 60%, transparent); border-radius: 8px; padding: 6px 9px; }
   .vstats b { display: block; color: var(--bright); font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
-  .vstats span { font-size: 10px; color: var(--dim); letter-spacing: 1.5px; text-transform: uppercase; }
+  .vstats span { font-size: 10.5px; color: var(--dim); letter-spacing: 1px; text-transform: uppercase; }
   .vrow { display: grid; grid-template-columns: 1fr 70px 70px; gap: 2px 10px; align-items: center; padding: 6px 10px; font-size: 11.5px; }
   .vrow .nm { color: var(--fg); font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
-  .vrow .tr { font-size: 10px; color: var(--dim); margin-left: 6px; font-weight: 400; white-space: nowrap; }
+  .vrow .tr { font-size: 10.5px; color: var(--dim); margin-left: 6px; font-weight: 400; white-space: nowrap; }
   .vrow .tr.pub { color: var(--go); } .vrow .tr.live { color: var(--frost); }
   .vrow svg { width: 70px; height: 16px; }
   .vrow .u { text-align: right; font-variant-numeric: tabular-nums; }
@@ -158,9 +209,77 @@
   .vrow .f { grid-column: 1 / -1; font-size: 11px; }
   .f-warn { color: var(--caution); } .f-bad { color: var(--stop); } .f-info { color: var(--frost); }
 
+  /* Tier 5 Open Mode: Trust Console full desktop window */
+  #console { display: none; height: 100%; background: var(--menu); color: var(--fg); flex-direction: column; overflow: hidden; }
+  body.console-mode #backdrop, body.console-mode #panel { display: none !important; }
+  body.console-mode #console { display: flex; }
+
+  .c-top { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--rail);
+    border-bottom: 1px solid var(--border); flex: none; }
+  .c-brand { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .c-brand i { width: 10px; height: 10px; border-radius: 50%; background: var(--go); flex: none; }
+  .c-brand i.live { background: var(--frost); }
+  .c-brand i.ending, .c-brand i.night, .c-brand i.asking, .c-brand i.missed { background: var(--caution); }
+  .c-brand i.locked { background: var(--violet); }
+  .c-brand i.open, .c-brand i.alarm { background: var(--stop); }
+  .c-brand b { color: var(--bright); font-size: 12.5px; letter-spacing: 2px; white-space: nowrap; }
+  .c-brand span { color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .c-top-mid { flex: 1; display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+  .c-top-right { display: flex; align-items: center; gap: 10px; flex: none; }
+
+  .c-shell { flex: 1; display: flex; min-height: 0; overflow: hidden; }
+  .c-rail { width: 210px; flex: none; background: var(--rail); border-right: 1px solid var(--border);
+    padding: 12px 10px; display: flex; flex-direction: column; gap: 4px; overflow-y: auto; }
+  .c-rail .rail-kicker { font-size: 10.5px; letter-spacing: 1.4px; text-transform: uppercase; color: var(--dim);
+    padding: 6px 10px 4px; font-weight: 700; }
+  .c-rail button { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+    background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 7px 10px;
+    color: var(--dim); cursor: pointer; font-size: 12px; }
+  .c-rail button:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 5%, transparent); }
+  .c-rail button[aria-selected="true"] { background: color-mix(in srgb, var(--tile) 92%, var(--accent) 8%);
+    border-color: var(--accent); color: var(--bright); font-weight: 700; }
+  .c-rail button .k { font-size: 10.5px; color: var(--dim); background: var(--well); border: 1px solid var(--border);
+    border-radius: 4px; padding: 0 5px; font-variant-numeric: tabular-nums; }
+  .c-rail button .lbl { flex: 1; }
+  .c-rail button .cnt { font-size: 10.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .c-rail button.hot .cnt { color: var(--stop); font-weight: 700; }
+  .c-rail-foot { margin-top: auto; padding: 10px 8px 4px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+    font-size: 11px; color: var(--dim); display: flex; flex-direction: column; gap: 4px; }
+
+  .c-main { flex: 1; min-width: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+  .c-foot { padding: 8px 16px; background: var(--rail); border-top: 1px solid var(--border);
+    color: var(--dim); font-size: 11px; flex: none; }
+  .c-foot b { color: var(--bright); background: var(--tile); border: 1px solid var(--border); border-bottom-width: 2px;
+    border-radius: 4px; padding: 0 5px; font-weight: 700; font-size: 10.5px; }
+
+  .c-grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .c-split { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(280px, 0.9fr); gap: 12px; align-items: start; }
+  .c-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .c-card-head h3 { margin: 0; font-size: 11.5px; letter-spacing: 1.4px; text-transform: uppercase; color: var(--bright); }
+  .matrix { width: 100%; border-collapse: collapse; font-size: 12px; background: var(--well); border-radius: 8px; overflow: hidden; }
+  .matrix th, .matrix td { padding: 9px 11px; border: 1px solid color-mix(in srgb, var(--border) 65%, transparent); text-align: left; }
+  .matrix th { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 1px; background: var(--rail); }
+  .matrix td.allow { color: var(--go); }
+  .matrix td.block { color: var(--stop); }
+  .chips { display: flex; gap: 5px; flex-wrap: wrap; }
+  .fchip { background: transparent; border: 1px solid var(--border); border-radius: 999px; padding: 2px 9px; font-size: 11px; color: var(--dim); cursor: pointer; }
+  .fchip:hover { color: var(--fg); border-color: var(--accent); }
+  .fchip.active { background: color-mix(in srgb, var(--accent) 14%, transparent); border-color: var(--accent); color: var(--bright); font-weight: 700; }
+  .tag-list { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 6px; }
+  .stag-item { font-size: 11px; padding: 1px 6px; border-radius: 5px; background: var(--well); border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+    color: var(--fg); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+  .chain-box { display: flex; flex-direction: column; gap: 4px; background: var(--well); border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+    border-radius: 8px; padding: 8px 10px; font-size: 11.5px; user-select: text; -webkit-user-select: text; }
+  .chain-node { display: flex; align-items: center; gap: 6px; color: var(--fg); }
+  .chain-node span { color: var(--dim); font-size: 10.5px; }
+  .inspector { position: sticky; top: 0; }
+  .hrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0;
+    border-top: 1px solid color-mix(in srgb, var(--border) 42%, transparent); font-size: 11.5px; }
+  .hrow:first-child { border-top: 0; }
+
   #toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 10px); background: var(--menu); border: 1px solid var(--border);
     border-radius: 11px; padding: 6px 12px; font-size: 12px; color: var(--fg); box-shadow: 0 16px 40px rgba(0,0,0,.6);
-    opacity: 0; transition: .22s; pointer-events: none; max-width: 420px; }
+    opacity: 0; transition: .22s; pointer-events: none; max-width: 460px; z-index: 40; }
   #toast.show { opacity: 1; transform: translate(-50%, 0); }
   #toast.err { color: var(--stop); border-color: color-mix(in srgb, var(--stop) 55%, transparent); }
   @media (prefers-reduced-motion: reduce) {
@@ -172,17 +291,29 @@
 </head>
 <body>
 <div id="backdrop"></div>
-<!-- data-takes-clicks: the window takes the pointer here and nowhere else.
-     Anything that reaches past the panel needs it too. -->
 <section id="panel" role="dialog" aria-label="Signal Box" data-takes-clicks>
   <header>
     <div class="ttl"><div class="name"><i id="lamp"></i>SIGNAL BOX</div><div class="meta" id="meta"></div></div>
-    <span class="chip quiet" id="chip">nothing live</span>
+    <div class="head-acts">
+      <span class="chip quiet" id="chip">nothing live</span>
+      <button class="btn primary" id="open-console-btn" title="Open Trust Console (W)">Open</button>
+    </div>
   </header>
-  <nav id="tabs" role="tablist"></nav>
+  <div class="quickbar" id="quickbar"></div>
+  <nav class="drawer-tabs" id="tabs" role="tablist"></nav>
   <main id="body"></main>
   <footer id="foot"></footer>
 </section>
+
+<div id="console" role="application" aria-label="Signal Box Trust Console">
+  <div class="c-top" id="c-top"></div>
+  <div class="c-shell">
+    <nav class="c-rail" id="c-rail" role="tablist"></nav>
+    <div class="c-main" id="c-main"></div>
+  </div>
+  <div class="c-foot" id="c-foot"></div>
+</div>
+
 <div id="toast" role="status"></div>
 <script>
 "use strict";
@@ -192,9 +323,11 @@
   const SVGNS = "http://www.w3.org/2000/svg";
   const TABS = ["live", "asks", "register", "vault"];
   const TITLES = { live: "Live", asks: "Asks", register: "Register", vault: "Vault" };
+  const CTABS = ["zones", "live", "register", "blocked", "policy"];
+  const CTITLES = { zones: "Zones", live: "Grants & Asks", register: "Audit Register", blocked: "Blocked", policy: "Policy" };
 
   // h builds an element; strings become text nodes, never markup, since
-  // reasons and directories come from agents.
+  // reasons, directories, and commands come from agents.
   function h(tag, attrs, ...kids) {
     const el = document.createElement(tag);
     for (const k in attrs || {}) {
@@ -217,11 +350,11 @@
     return el;
   }
 
-  let snap = null, skew = 0, anchor = null, tab = "live", open = false, sel = 0, filterText = "";
+  let consoleMode = false, themeName = "nord";
+  let snap = null, skew = 0, anchor = null, tab = "live", ctab = "zones";
+  let open = false, sel = 0, epSel = 0, filterText = "", regKind = "all", regZone = "all";
+  let fencePending = false, revokeArmedUntil = 0, revokeArmTimer = null;
   let drawerCfg = { scale_factor: 1, auto_width: true, scrim: "strong", panel_alpha: 1 };
-  // opening is the number broker gave the last show. run counts shows and
-  // hides, so that a step of one that another has overtaken is dropped.
-  // ending is the close whose animation is running.
   let opening = 0, run = 0, ending = null, countdownTimer = null;
   let actionSeq = 0;
   const pending = {};
@@ -239,12 +372,16 @@
   function mmss(ms) { const sec = Math.max(0, Math.round(ms / 1000)); return Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0"); }
   function hhmm(iso) { const d = new Date(t(iso)); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); }
   function names(list, maxShown) {
+    list = list || [];
     maxShown = maxShown || 2;
+    if (!list.length) return "(none)";
     if (list.length <= maxShown) return list.join(", ");
     return list.slice(0, maxShown).join(", ") + " +" + (list.length - maxShown);
   }
-  function short(n) { return n.replace(/_API_KEY$|_API_TOKEN$|_TOKEN$|_KEY$/, "").toLowerCase(); }
-
+  function zoneBadge(z) {
+    if (!z) return null;
+    return h("span", { class: "zbadge " + z }, z);
+  }
   function ring(frac, label, color) {
     const r = 18, c = 2 * Math.PI * r;
     const svg = s("svg", { class: "ring", viewBox: "0 0 44 44", "aria-hidden": "true" });
@@ -255,6 +392,7 @@
     return svg;
   }
   function spark(vals, w, hgt, color) {
+    vals = vals || [];
     const svg = s("svg", { viewBox: `0 0 ${w} ${hgt}`, "aria-hidden": "true" });
     const mx = Math.max(1, ...vals), n = vals.length;
     if (n < 2) return svg;
@@ -267,8 +405,63 @@
     return svg;
   }
 
-  // ---------- placement: the panel sits against the bar's edge, centered
-  // on the click and clamped to the screen; it unfolds out of the click.
+  function setMode(m) {
+    consoleMode = m === "console";
+    document.body.classList.toggle("console-mode", consoleMode);
+  }
+
+  function fenceSwitch(compact) {
+    const enabled = !!(snap && snap.fence && snap.fence.enabled);
+    const label = compact ? (enabled ? "Fence on" : "Fence off") : (enabled ? "Fence sandbox: ON" : "Fence sandbox: OFF");
+    return h("button", {
+      class: "sw",
+      role: "switch",
+      "aria-checked": String(enabled),
+      disabled: fencePending,
+      title: "Toggle default sandbox mode (confirmation-only)",
+      onclick: () => {
+        if (fencePending) return;
+        fencePending = true;
+        refresh();
+        act("fence_toggle", { enabled: !enabled });
+      },
+    }, h("span", { class: "sw-track" }, h("span", { class: "sw-knob" })), h("span", {}, label));
+  }
+
+  function firewallPill() {
+    const z = (snap && snap.zones) || { mode: "off" };
+    const gitOk = !(snap && snap.hygiene && snap.hygiene.git) || snap.hygiene.git.ok;
+    const blocked = (snap && snap.blocked) ? snap.blocked.length : 0;
+    if (blocked > 0) return h("span", { class: "pill stop num" }, blocked + " blocked");
+    if (!gitOk) return h("span", { class: "pill caution" }, "git drift");
+    if (z.mode === "enforce") return h("span", { class: "pill go" }, "zones: enforce");
+    if (z.mode === "audit") return h("span", { class: "pill frost" }, "zones: audit");
+    return h("span", { class: "pill" }, "zones: off");
+  }
+
+  function guardedRevokeAllBtn() {
+    const live = snap ? snap.grants.filter((g) => !g.changed) : [];
+    const armed = Date.now() < revokeArmedUntil;
+    return h("button", {
+      class: "btn " + (armed ? "armed" : "warn"),
+      disabled: !live.length,
+      onclick: () => {
+        if (!live.length) return;
+        if (Date.now() < revokeArmedUntil) {
+          revokeArmedUntil = 0;
+          clearTimeout(revokeArmTimer);
+          act("revoke_all", {});
+        } else {
+          revokeArmedUntil = Date.now() + 3000;
+          clearTimeout(revokeArmTimer);
+          revokeArmTimer = setTimeout(() => { revokeArmedUntil = 0; refresh(); }, 3050);
+          refresh();
+        }
+      },
+    }, armed ? "Confirm?" : "Revoke all", h("kbd", {}, "R"));
+  }
+
+  // ---------- placement (drawer mode)
   const GAP = 10, SIDE = 10;
   function effectiveWidth(base) {
     const f = drawerCfg.scale_factor || 1;
@@ -280,11 +473,12 @@
   function syncScrim(isOpen) {
     const bd = $("backdrop");
     bd.classList.remove("scrim-subtle", "scrim-strong");
-    if (!isOpen) return;
+    if (!isOpen || consoleMode) return;
     if (drawerCfg.scrim === "subtle") bd.classList.add("scrim-subtle");
     else if (drawerCfg.scrim !== "off") bd.classList.add("scrim-strong");
   }
   function place() {
+    if (consoleMode) return;
     const p = $("panel");
     const sw = window.innerWidth, sh = window.innerHeight;
     const f = drawerCfg.scale_factor || 1;
@@ -311,13 +505,11 @@
       }
     }
     p.style.left = x + "px"; p.style.top = y + "px";
-    post({ type: "log", place: { sw, sh, x: Math.round(x), y: Math.round(y), edge: a && a.edge } });
     origin = [ox, oy];
     report();
   }
-  // report says what of the window takes clicks. The layout box is where an
-  // animating panel ends up; the box on screen adds the user's stylesheet.
   function report() {
+    if (consoleMode) return;
     const rects = Array.from(document.querySelectorAll("[data-takes-clicks]"), (el) => {
       const r = { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight };
       const b = el.getBoundingClientRect();
@@ -328,10 +520,18 @@
     post({ type: "placed", opening, rects });
   }
 
-  function show(a, wantTab, id) {
+  function show(a, wantTab, id, mode) {
+    if (mode) setMode(mode);
     opening = id || 0;
-    // Closing to make a request: the request window is next, and the panel
-    // must not be over it.
+    if (consoleMode) {
+      if (wantTab && CTABS.includes(wantTab)) ctab = wantTab;
+      else if (snap && snap.blocked && snap.blocked.length) ctab = "blocked";
+      open = true;
+      filterText = "";
+      render(true);
+      startCountdowns();
+      return;
+    }
     if (ending && ending.then) { ending.fin(); return; }
     ending = null;
     const mine = ++run;
@@ -342,15 +542,13 @@
     const p = $("panel");
     p.classList.remove("closing", "open");
     still();
-    // The surface was just mapped: wait until the compositor has given it
-    // its size before placing the panel against the bar.
     let tries = 0, started = false;
     const go = () => {
       if (started || mine !== run) return;
       if ((window.innerWidth < 320 || window.innerHeight < 240) && tries++ < 30) { setTimeout(go, 16); return; }
       started = true;
       place();
-      render();
+      render(true);
       playIn(mine);
       p.classList.add("open");
       open = true;
@@ -359,17 +557,22 @@
       syncScrim(true);
       setTimeout(() => p.focus(), 30);
     };
-    // A frame callback, with a timer in case the view gets no frame yet.
     requestAnimationFrame(go);
     setTimeout(go, 60);
   }
-  window.addEventListener("resize", () => { if (open) place(); });
+  window.addEventListener("resize", () => { if (open && !consoleMode) place(); });
   function hide(then, why) {
+    if (consoleMode) {
+      open = false;
+      stopCountdowns();
+      post({ type: "hidden", opening, why: why || "" });
+      if (then) then();
+      return;
+    }
     if (ending) return;
     const mine = ++run;
     const hidden = () => { post({ type: "hidden", opening, why: why || "" }); if (then) then(); };
     if (!open) { stopCountdowns(); hidden(); return; }
-    // The window lets go of the pointer and the keyboard first.
     post({ type: "closing", opening, why: why || "" });
     open = false;
     stopCountdowns();
@@ -388,27 +591,18 @@
     };
     ending = { then, fin };
     playOut(mine, fin);
-    // Without frames (outputs asleep) the ease never runs; close anyway.
     setTimeout(fin, 400);
   }
 
-  // ---------- motion: bar-anchor's (src/motion.rs), so Signal Box opens
-  // like every other drawer. The panel never scales: on a spring it slides
-  // in from the bar's edge, fades in, and grows a rounded clip out of the
-  // click; its rows rise in after it, a beat apart. Closing eases the same
-  // way back in 170 ms.
+  // Zero-scale spring motion (drawer mode)
   const PANEL = { reveal: 0.45, slide: 26, k: 340, c: 24 };
   const ROW = { rise: 12, k: 420, c: 26 };
   const RADIUS = 16, SHADOW = 72, CLOSE_MS = 170;
-  // When the nth row starts to move, in ms after the panel.
   const stagger = (n) => 70 + Math.min(n, 24) * 26;
   const calm = () => !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-  // origin is where the panel unfolds from, in its own coordinates (place).
   let origin = [0, 0], motion = null;
 
-  // spring moves st ({x, v}) toward 1 over dt seconds, in small steps so a
-  // dropped frame cannot blow up, and says whether it has settled.
   function spring(st, m, dt) {
     const steps = Math.max(1, Math.ceil(dt / 0.004)), hs = dt / steps;
     for (let n = 0; n < steps; n++) {
@@ -418,14 +612,11 @@
     if (Math.abs(st.x - 1) < 0.0015 && Math.abs(st.v) < 0.01) { st.x = 1; st.v = 0; return true; }
     return false;
   }
-  // drawPanel shows the panel at progress pr (0 hidden, 1 open).
   function drawPanel(pr) {
     const el = $("panel"), m = motion;
     if (!m || pr >= 1 - 1e-4) { el.style.opacity = el.style.transform = el.style.clipPath = ""; return; }
     el.style.opacity = String(clamp(pr * 1.7, 0, 1));
     el.style.transform = `translate(${((1 - pr) * m.dx).toFixed(2)}px, ${((1 - pr) * m.dy).toFixed(2)}px)`;
-    // The rectangle the panel would cover scaled around the origin, so it
-    // opens out of the click; the shadow comes in as it finishes.
     const f = PANEL.reveal, sc = clamp(f + (1 - f) * pr, 0, 1), k = clamp((sc - f) / (1 - f), 0, 1);
     const pad = SHADOW * k * k, [ox, oy] = origin, w = m.w, hh = m.h;
     const x = ox - ox * sc - pad, y = oy - oy * sc - pad, rw = w * sc + 2 * pad, rh = hh * sc + 2 * pad;
@@ -437,11 +628,8 @@
     r.el.style.opacity = String(clamp(r.x * 1.7, 0, 1));
     r.el.style.transform = `translateY(${((1 - r.x) * ROW.rise).toFixed(2)}px)`;
   }
-  // still ends any motion and leaves everything where it rests.
   function still() {
-    const m = motion;
-    motion = null;
-    drawPanel(1);
+    const m = motion; motion = null; drawPanel(1);
     if (m) for (const r of m.rows) { r.x = 1; drawRow(r); }
   }
   function playIn(mine) {
@@ -450,10 +638,7 @@
     const p = $("panel");
     const rows = Array.from(p.querySelectorAll(".stag"), (el, n) => ({ el, delay: stagger(n), x: 0, v: 0, done: false }));
     motion = { mine, kind: "in", ...fromBar(), w: p.offsetWidth, h: p.offsetHeight, x: 0, v: 0, pr: 0, done: false, rows, t0: null, last: null };
-    drawPanel(0);
-    rows.forEach(drawRow);
-    requestAnimationFrame(tick);
-    // A view that gets no frames would keep the panel hidden.
+    drawPanel(0); rows.forEach(drawRow); requestAnimationFrame(tick);
     setTimeout(() => { if (motion && motion.mine === mine && motion.kind === "in") { still(); report(); } }, 2000);
   }
   function playOut(mine, fin) {
@@ -463,43 +648,37 @@
     motion = { mine, kind: "out", ...fromBar(), w: p.offsetWidth, h: p.offsetHeight, from, pr: from, rows: m ? m.rows : [], fin, t0: null, last: null };
     requestAnimationFrame(tick);
   }
-  // fromBar is where the panel slides from: up from a bottom bar, down from
-  // a top one, sideways from a side one.
   function fromBar() {
     const d = PANEL.slide, edge = anchor && !anchor.center ? anchor.edge : "bottom";
     const [dx, dy] = edge === "top" ? [0, -d] : edge === "left" ? [-d, 0] : edge === "right" ? [d, 0] : [0, d];
     return { dx, dy };
   }
-  function tick(now) {
+  function tick(ts) {
     const m = motion;
     if (!m || m.mine !== run) return;
-    if (m.t0 === null) m.t0 = now;
-    const dt = m.last === null ? 1 / 60 : clamp((now - m.last) / 1000, 0, 0.05);
-    m.last = now;
-    const t = now - m.t0;
+    if (m.t0 === null) m.t0 = ts;
+    const dt = m.last === null ? 1 / 60 : clamp((ts - m.last) / 1000, 0, 0.05);
+    m.last = ts;
+    const elapsed = ts - m.t0;
     let moving = false;
     for (const r of m.rows) {
       if (r.done) continue;
       moving = true;
-      if (t < r.delay) continue;
-      r.done = spring(r, ROW, dt);
-      drawRow(r);
+      if (elapsed < r.delay) continue;
+      r.done = spring(r, ROW, dt); drawRow(r);
     }
     if (m.kind === "out") {
-      const k = clamp(t / CLOSE_MS, 0, 1);
+      const k = clamp(elapsed / CLOSE_MS, 0, 1);
       m.pr = m.from * (1 - k * k);
       drawPanel(m.pr);
       if (k >= 1) { m.fin(); return; }
       moving = true;
     } else if (!m.done) {
-      m.done = spring(m, PANEL, dt);
-      m.pr = m.x;
-      drawPanel(m.pr);
+      m.done = spring(m, PANEL, dt); m.pr = m.x; drawPanel(m.pr);
       moving = moving || !m.done;
     }
     if (moving) { requestAnimationFrame(tick); return; }
-    motion = null;
-    report();
+    motion = null; report();
   }
 
   function toast(text, err, ms) {
@@ -515,35 +694,46 @@
     const id = String(++actionSeq);
     const msg = Object.assign({ type: "action", action, id }, fields);
     pending[id] = action;
-    if (closeFirst) hide(() => post(msg), "action " + action);
+    if (closeFirst && !consoleMode) hide(() => post(msg), "action " + action);
     else post(msg);
   }
-  // Anything that grants goes through broker request: the panel closes so
-  // the request window (or the phone) can ask for the touch.
-  function request(names, seconds, reason) {
-    act("request", { names, for: Math.max(60, Math.round(seconds)), reason }, true);
+  function openConsoleTab(target) {
+    act("open_console", { tab: target || "zones" }, !consoleMode);
+  }
+  function request(namesList, seconds, reason) {
+    act("request", { names: namesList, for: Math.max(60, Math.round(seconds)), reason }, true);
   }
 
-  // ---------- rendering
+  // ---------- shared rendering helpers
+  function lampText() {
+    const l = snap.lamp;
+    if (snap.no_vault) return "no vault";
+    return {
+      quiet: "nothing live", live: l.count + " live", ending: l.count + " live · ending",
+      night: l.count + " live · late", asking: snap.asks.length + " asking",
+      missed: snap.missed.length + " missed", locked: "locked",
+      open: l.count + " live · wide open", alarm: (snap.blocked ? snap.blocked.length : l.count) + " blocked",
+    }[l.level] || l.level;
+  }
   function lampChip() {
     const l = snap.lamp, c = $("chip");
+    c.className = "chip " + (snap.no_vault ? "quiet" : l.level);
+    $("lamp").className = snap.no_vault ? "quiet" : l.level;
+    c.textContent = lampText();
     if (snap.no_vault) {
-      c.className = "chip quiet";
-      $("lamp").className = "quiet";
-      c.textContent = "no vault";
       $("meta").textContent = [snap.host, "no vault yet"].filter(Boolean).join(" · ");
       return;
     }
-    const text = {
-      quiet: "nothing live", live: l.count + " live", ending: l.count + " live · ending",
-      night: l.count + " live · late", asking: snap.asks.length + " asking", missed: snap.missed.length + " missed", locked: "locked",
-      open: l.count + " live · wide open",
-    }[l.level] || l.level;
-    c.className = "chip " + l.level;
-    $("lamp").className = l.level;
-    c.textContent = text;
     const dev = snap.device === "yubikey" ? "YubiKey" : snap.device === "se" ? "Touch ID" : snap.device;
     $("meta").textContent = [snap.host, "vault: " + snap.zone, dev].filter(Boolean).join(" · ");
+  }
+
+  function renderQuickbar() {
+    const qb = $("quickbar");
+    qb.replaceChildren(
+      h("span", { class: "grow" }, firewallPill()),
+      fenceSwitch(true)
+    );
   }
 
   function renderTabs() {
@@ -555,15 +745,31 @@
       register: "",
       vault: snap.vault.total,
     };
-    TABS.forEach((id, i) => {
-      const b = h("button", { role: "tab", "aria-selected": String(id === tab), class: id === "asks" && counts.asks ? "n-amber" : "",
+    TABS.forEach((id) => {
+      nav.append(h("button", { role: "tab", "aria-selected": String(id === tab),
+        class: id === "asks" && counts.asks ? "n-amber" : "",
         onclick: () => switchTab(id) },
-        TITLES[id], counts[id] !== "" ? h("span", { class: "n" }, counts[id]) : null);
-      nav.append(b);
+        TITLES[id], counts[id] !== "" ? h("span", { class: "n" }, counts[id]) : null));
     });
   }
 
-  function liveBody(main) {
+  function blockedStrip() {
+    const blks = snap.blocked || [];
+    if (!blks.length) return null;
+    const b = blks[0];
+    return h("div", { class: "alert-strip stag" },
+      h("span", { class: "grow" },
+        h("b", {}, blks.length + " blocked"),
+        " · ", b.kind, b.names && b.names.length ? " (" + names(b.names, 2) + ")" : ""),
+      h("button", { class: "btn warn", onclick: () => openConsoleTab("blocked") }, "Inspect"),
+      h("button", { class: "btn", onclick: () => act("dismiss_blocked", { keys: blks.map((x) => x.key) }) }, "Dismiss"));
+  }
+
+  function liveBody(main, includeAlert) {
+    if (includeAlert) {
+      const al = blockedStrip();
+      if (al) main.append(al);
+    }
     if (snap.no_vault) {
       main.append(h("div", { class: "tile empty stag" }, h("b", {}, "No vault on this machine yet."),
         "Run broker init --identity FILE in a terminal to create one, or broker restore to bring a backup over."));
@@ -578,9 +784,9 @@
       const total = live.reduce((a, g) => a + g.names.length, 0);
       const soon = live.slice().sort((a, b) => t(a.expires) - t(b.expires))[0];
       main.append(h("div", { class: "strip stag" },
-        h("span", { class: "grow" }, total + (total === 1 ? " secret" : " secrets") + " in " + live.length + (live.length === 1 ? " grant" : " grants"),
-          soon ? [" · next to end: ", h("b", {}, soon.names[0]), " in ", h("span", { "data-left": soon.expires }, left(t(soon.expires) - now()))] : null),
-        live.length ? h("button", { class: "btn warn", onclick: () => act("revoke_all", {}) }, "Revoke all", h("kbd", {}, "R")) : null));
+        h("span", { class: "grow num" }, total + (total === 1 ? " secret" : " secrets") + " in " + live.length + (live.length === 1 ? " grant" : " grants"),
+          soon ? [" · next: ", h("b", {}, soon.names[0]), " in ", h("span", { "data-left": soon.expires }, left(t(soon.expires) - now()))] : null),
+        live.length ? guardedRevokeAllBtn() : null));
       rows.forEach((g, idx) => {
         const ms = t(g.expires) - now();
         const frac = Math.max(0.02, Math.min(1, ms / (g.total * 1000)));
@@ -589,16 +795,18 @@
         main.append(h("div", { class: "tile grant stag" + (idx === sel ? " sel" : "") + (g.changed ? " changed" : ""), "data-id": g.id,
           onmouseenter: () => { sel = idx; markSel(); } },
           h("span", { "data-ring": g.id }, ring(frac, left(ms), color)),
-          h("div", { class: "gnames" }, g.bundle ? [h("span", { class: "bundle" }, g.bundle), g.names.length + " secrets"] : names(g.names, 2)),
-          h("div", { class: "gwho" }, g.changed ? h("span", { class: "bad" }, "changed since it was granted: exec refuses it · ") : null,
+          h("div", { class: "gnames" },
+            g.bundle ? [h("span", { class: "bundle" }, g.bundle), g.names.length + " secrets"] : names(g.names, 2),
+            zoneBadge(g.zone)),
+          h("div", { class: "gwho" }, g.changed ? h("span", { class: "bad" }, "changed since granted · ") : null,
             who, g.cwd ? " in " + g.cwd : "", g.reason ? [" · ", h("q", {}, g.reason)] : "", g.via ? " · via " + g.via : ""),
-          h("div", { class: "guse" }, spark(g.spark, 80, 14, color),
+          h("div", { class: "guse num" }, spark(g.spark, 80, 14, color),
             h("span", {}, g.runs + (g.runs === 1 ? " run" : " runs") + (g.last_used ? " · last " + ago(g.last_used) : " · not used yet"))),
           h("div", { class: "gact" },
             h("button", { class: "btn warn", onclick: () => act("revoke", { names: g.names }) }, "Revoke"),
             g.changed ? null : h("button", { class: "btn", title: "Extend by an hour (one touch)", onclick: () => extend(g) }, "+1h"))));
       });
-      main.append(h("p", { class: "note stag" }, "A live secret works for any agent on this machine, not only the one that asked."));
+      main.append(h("p", { class: "note stag" }, "A live secret works for any agent on this machine, subject to trust-zone rules."));
     }
     if (snap.bundles.length) {
       main.append(h("div", { class: "sect stag" }, h("span", {}, "Bundles"), h("span", {}, "one touch each")));
@@ -620,7 +828,7 @@
     for (const a of snap.asks) {
       main.append(h("div", { class: "tile ask stag" },
         h("div", { class: "top" }, h("b", {}, (a.extend ? "Extend " : a.who + " wants ") + names(a.names, 3)),
-          h("span", { class: "cd", "data-deadline": a.deadline }, mmss(t(a.deadline) - now()))),
+          h("span", { class: "cd num", "data-deadline": a.deadline }, mmss(t(a.deadline) - now()))),
         h("dl", { class: "kv" },
           h("dt", {}, "For"), h("dd", {}, a.for),
           h("dt", {}, "Asked by"), h("dd", {}, a.chain || a.who),
@@ -635,7 +843,7 @@
       snap.missed.forEach((m, idx) => {
         const secs = parseDur(m.for) || 3600;
         main.append(h("div", { class: "tile missed stag" + (idx === sel ? " sel" : ""), onmouseenter: () => { sel = idx; markSel(); } },
-          h("span", { class: "t" }, hhmm(m.ts)),
+          h("span", { class: "t num" }, hhmm(m.ts)),
           h("span", { class: "n" }, names(m.names, 3), " · " + m.for),
           h("span", { class: "w" }, m.who, m.cwd ? " in " + m.cwd : "", m.reason ? [" · ", h("q", {}, m.reason)] : "",
             m.retries ? " · asked " + (m.retries + 1) + " times" : ""),
@@ -643,7 +851,6 @@
             h("button", { class: "btn go", onclick: () => request(m.names, secs, "From Signal Box: a request missed at " + hhmm(m.ts)) }, "Grant now"),
             h("button", { class: "btn", onclick: () => act("dismiss", { keys: [m.key] }) }, "Dismiss"))));
       });
-      main.append(h("p", { class: "note stag" }, "Grant now takes one touch, so the agent's next exec finds the grant instead of asking again."));
     }
     if (!snap.asks.length && !snap.missed.length) {
       main.append(h("div", { class: "tile empty stag" }, h("b", {}, "No asks waiting."),
@@ -662,71 +869,76 @@
     return parts.flat().some((p) => p && String(p).toLowerCase().includes(q));
   }
 
+  function dayStripSvg() {
+    const W = 540, H = 58, end = now() / 1000, start = end - 86400;
+    const x = (sec) => 10 + ((sec - start) / 86400) * (W - 20);
+    const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "The last 24 hours" });
+    const color = { run: "var(--frost)", grant: "var(--go)", missed: "var(--caution)", revoke: "var(--violet)", denied: "var(--stop)", blocked: "var(--stop)", fence: "var(--violet)" };
+    for (const m of snap.register.strip) {
+      if (m.t < start) continue;
+      if (m.k === "run" || m.k === "fence") {
+        svg.append(s("line", { x1: x(m.t).toFixed(1), x2: x(m.t).toFixed(1), y1: 18, y2: 33, stroke: color[m.k], "stroke-opacity": m.k === "fence" ? ".85" : ".5", "stroke-width": m.k === "fence" ? 1.5 : 1 }));
+      } else {
+        svg.append(s("circle", { cx: x(m.t).toFixed(1), cy: 43, r: m.k === "blocked" ? 4.2 : 3.2, fill: color[m.k] || "var(--dim)" }));
+      }
+    }
+    const d0 = new Date(start * 1000);
+    for (let k = 0; k <= 24; k++) {
+      const ts = new Date(d0); ts.setMinutes(0, 0, 0); ts.setHours(ts.getHours() + k + 1);
+      const sec = ts.getTime() / 1000;
+      if (sec > end || ts.getHours() % 6 !== 0) continue;
+      const tx = s("text", { x: x(sec), y: 56, fill: "var(--dim)", "font-size": 10.5, "text-anchor": "middle", "font-family": "inherit" });
+      tx.textContent = String(ts.getHours()).padStart(2, "0"); svg.append(tx);
+    }
+    svg.append(s("line", { x1: x(end), x2: x(end), y1: 10, y2: 47, stroke: "var(--bright)", "stroke-opacity": ".45", "stroke-dasharray": "2 2" }));
+    const nowT = s("text", { x: x(end) - 2, y: 9, fill: "var(--fg)", "font-size": 10.5, "text-anchor": "end", "font-family": "inherit" });
+    nowT.textContent = "now"; svg.append(nowT);
+    return svg;
+  }
+
+  function episodeSummary(e) {
+    const span = t(e.end) - t(e.start);
+    switch (e.kind) {
+      case "blocked":
+        return ["Blocked: " + (e.why || "policy"), [e.names && e.names.length ? names(e.names, 3) + " · " : "", e.who, e.cwd ? " in " + e.cwd : "", e.detail ? " · " + e.detail : ""]];
+      case "fence":
+        return ["Fence: " + (e.cmd || "cmd"), [e.fence_backend || "sandbox", e.fence_root ? " in " + e.fence_root : "", e.failed ? h("span", { class: "r" }, " · " + (e.why || "failed")) : ""]];
+      case "run":
+        return [names(e.names, 3) + (e.cmd ? " · " + e.cmd : ""),
+          [e.runs + (e.runs === 1 ? " run" : " runs"), e.failed ? h("span", { class: "r" }, ", " + e.failed + " failed" + (e.why ? " (" + e.why + ")" : "")) : (e.runs ? ", all ok" : ""),
+            " · " + e.who + (e.cwd ? " in " + e.cwd : ""), span > 60000 ? " · " + left(span) : "", e.live ? h("span", { class: "l" }, " · running") : ""]];
+      case "grant":
+        return ["Granted " + names(e.names, 3), [e.detail || "", " · " + e.who + (e.cwd ? " in " + e.cwd : ""), e.why ? [" · ", h("q", { style: "quotes:none;font-style:italic" }, e.why)] : ""]];
+      case "missed":
+        return ["Missed: " + names(e.names, 3), [h("span", { class: "a" }, "request_timeout"), " · " + e.who + (e.cwd ? " in " + e.cwd : ""), e.why ? [" · ", h("q", { style: "quotes:none;font-style:italic" }, e.why)] : ""]];
+      case "denied":
+        return ["Denied: " + names(e.names, 3), [e.who + (e.cwd ? " in " + e.cwd : "")]];
+      case "revoke":
+        return ["Revoked " + names(e.names, 3), [e.who === "Signal Box" ? "from Signal Box" : e.who]];
+      case "lock":
+        return ["Screen locked: revoked " + (e.names || []).length, [names(e.names, 4)]];
+      default:
+        return [(e.detail === "rm" ? "Removed " : "Stored ") + names(e.names, 3), [e.who]];
+    }
+  }
+
   function registerBody(main, listOnly) {
     if (!listOnly) {
-      const W = 420, H = 58, end = now() / 1000, start = end - 86400;
-      const x = (sec) => 10 + ((sec - start) / 86400) * (W - 20);
-      const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "The last 24 hours" });
-      const color = { run: "var(--frost)", grant: "var(--go)", missed: "var(--caution)", revoke: "var(--violet)", denied: "var(--stop)" };
-      for (const m of snap.register.strip) {
-        if (m.t < start) continue;
-        if (m.k === "run") svg.append(s("line", { x1: x(m.t).toFixed(1), x2: x(m.t).toFixed(1), y1: 18, y2: 33, stroke: color.run, "stroke-opacity": ".5", "stroke-width": 1 }));
-        else svg.append(s("circle", { cx: x(m.t).toFixed(1), cy: 43, r: 3.2, fill: color[m.k] || "var(--dim)" }));
-      }
-      const d0 = new Date(start * 1000);
-      for (let k = 0; k <= 24; k++) {
-        const ts = new Date(d0); ts.setMinutes(0, 0, 0); ts.setHours(ts.getHours() + k + 1);
-        const sec = ts.getTime() / 1000;
-        if (sec > end || ts.getHours() % 6 !== 0) continue;
-        const tx = s("text", { x: x(sec), y: 56, fill: "var(--dim)", "font-size": 9, "text-anchor": "middle", "font-family": "inherit" });
-        tx.textContent = String(ts.getHours()).padStart(2, "0"); svg.append(tx);
-      }
-      svg.append(s("line", { x1: x(end), x2: x(end), y1: 10, y2: 47, stroke: "var(--bright)", "stroke-opacity": ".45", "stroke-dasharray": "2 2" }));
-      const nowT = s("text", { x: x(end) - 2, y: 8, fill: "var(--fg)", "font-size": 9, "text-anchor": "end", "font-family": "inherit" });
-      nowT.textContent = "now"; svg.append(nowT);
-      main.append(h("div", { class: "tile day stag", style: "padding:7px 9px" }, svg));
+      main.append(h("div", { class: "tile day stag", style: "padding:7px 9px" }, dayStripSvg()));
       filterBox(main, "filter by secret, directory or agent");
     }
-    const eps = snap.register.episodes.filter((e) => matches(e.names, e.cwd, e.who, e.why, e.kind));
+    const eps = snap.register.episodes.filter((e) => matches(e.names, e.cwd, e.who, e.why, e.kind, e.context_zone, e.secret_zone, e.detail));
     if (!eps.length) {
       main.append(h("div", { class: "tile empty", "data-list": "1" }, filterText ? "Nothing matches." : "Nothing in the last 24 hours."));
       return;
     }
     for (const e of eps) {
-      const span = t(e.end) - t(e.start);
-      let head, sub;
-      switch (e.kind) {
-        case "run":
-          head = names(e.names, 3) + (e.cmd ? " · " + e.cmd : "");
-          sub = [e.runs + (e.runs === 1 ? " run" : " runs"), e.failed ? h("span", { class: "r" }, ", " + e.failed + " failed" + (e.why ? " (" + e.why + ")" : "")) : (e.runs ? ", all ok" : ""),
-            " · " + e.who + (e.cwd ? " in " + e.cwd : ""), span > 60000 ? " · " + left(span) : "", e.live ? h("span", { class: "l" }, " · running") : ""];
-          break;
-        case "grant":
-          head = "Granted " + names(e.names, 3);
-          sub = [e.detail || "", " · " + e.who + (e.cwd ? " in " + e.cwd : ""), e.why ? [" · ", h("q", { style: "quotes:none;font-style:italic" }, e.why)] : ""];
-          break;
-        case "missed":
-          head = "Missed: " + names(e.names, 3);
-          sub = [h("span", { class: "a" }, "request_timeout"), " · " + e.who + (e.cwd ? " in " + e.cwd : ""), e.why ? [" · ", h("q", { style: "quotes:none;font-style:italic" }, e.why)] : ""];
-          break;
-        case "denied":
-          head = "Denied: " + names(e.names, 3);
-          sub = [e.who + (e.cwd ? " in " + e.cwd : "")];
-          break;
-        case "revoke":
-          head = "Revoked " + names(e.names, 3);
-          sub = [e.who === "Signal Box" ? "from Signal Box" : e.who];
-          break;
-        case "lock":
-          head = "Screen locked: revoked " + e.names.length + (e.names.length === 1 ? " secret" : " secrets");
-          sub = [names(e.names, 4)];
-          break;
-        default:
-          head = (e.detail === "rm" ? "Removed " : "Stored ") + names(e.names, 3);
-          sub = [e.who];
-      }
-      main.append(h("div", { class: "tile ep", "data-list": "1" }, h("span", { class: "t" }, hhmm(e.start)),
-        h("span", { class: "h" }, h("i", { class: "k-" + e.kind }), head), h("span", { class: "s" }, sub)));
+      const [head, sub] = episodeSummary(e);
+      main.append(h("div", { class: "tile ep" + (e.kind === "blocked" ? " tint-stop" : ""), "data-list": "1",
+        onclick: () => openConsoleTab("register") },
+        h("span", { class: "t num" }, hhmm(e.start)),
+        h("span", { class: "h" }, h("i", { class: "k-" + e.kind }), head, e.secret_zone ? zoneBadge(e.secret_zone) : null, e.fence ? h("span", { class: "zbadge fence" }, "fenced") : null),
+        h("span", { class: "s" }, sub)));
     }
   }
 
@@ -745,39 +957,286 @@
         h("div", {}, h("b", {}, v.private), h("span", {}, "private")),
         h("div", {}, h("b", {}, v.stale), h("span", {}, "stale")),
         h("div", {}, h("b", { style: v.flagged ? "color:var(--caution)" : "" }, v.flagged), h("span", {}, "to look at"))));
-      filterBox(main, "filter by name, description or flag");
+      filterBox(main, "filter by name, zone, description or flag");
     }
-    const rows = v.rows.filter((r) => matches(r.name, r.description, r.tier, (r.flags || []).map((f) => f.text)));
+    const rows = v.rows.filter((r) => matches(r.name, r.zone, r.description, r.tier, (r.flags || []).map((f) => f.text)));
     if (!rows.length) { main.append(h("div", { class: "tile empty", "data-list": "1" }, "Nothing matches.")); return; }
     for (const r of rows) {
       const color = r.runs === 0 ? "var(--idle)" : r.tier === "public" ? "var(--go)" : "var(--frost)";
       main.append(h("div", { class: "tile vrow", "data-list": "1" },
-        h("span", { class: "nm" }, r.name, h("span", { class: "tr" + (r.tier === "public" ? " pub" : "") }, r.tier),
-          r.live ? h("span", { class: "tr live" }, "live " + left(t(r.live) - now())) : null),
+        h("span", { class: "nm" }, r.name,
+          zoneBadge(r.zone),
+          h("span", { class: "tr" + (r.tier === "public" ? " pub" : "") }, r.tier),
+          r.live ? h("span", { class: "tr live num" }, "live " + left(t(r.live) - now())) : null),
         spark(r.spark, 70, 16, color),
-        h("span", { class: "u" }, r.runs + " runs"),
+        h("span", { class: "u num" }, r.runs + " runs"),
         r.description ? h("span", { class: "d" }, r.description) : null,
         (r.flags || []).length ? h("span", { class: "f" }, r.flags.map((f, k) => [k ? " · " : "", h("span", { class: "f-" + f.level }, f.text)])) :
           h("span", { class: "f", style: "color:var(--dim)" }, r.last_used ? "last used " + ago(r.last_used) : "never used")));
     }
   }
 
-  function parseDur(s) {
+  // ---------- Tier 5 Open Mode views
+  function renderConsole() {
+    if (!snap) return;
+    const top = $("c-top");
+    const dev = snap.device === "yubikey" ? "YubiKey" : snap.device === "se" ? "Touch ID" : snap.device;
+    top.replaceChildren(
+      h("div", { class: "c-brand" },
+        h("i", { class: snap.no_vault ? "quiet" : snap.lamp.level }),
+        h("b", {}, "SIGNAL BOX"),
+        h("span", {}, [snap.host, "TRUST CONSOLE", dev, themeName].filter(Boolean).join(" · "))),
+      h("div", { class: "c-top-mid" },
+        h("span", { class: "chip " + (snap.no_vault ? "quiet" : snap.lamp.level) }, lampText()),
+        firewallPill()),
+      h("div", { class: "c-top-right" },
+        fenceSwitch(false),
+        guardedRevokeAllBtn())
+    );
+
+    const rail = $("c-rail");
+    const blks = (snap.blocked || []).length;
+    const liveCnt = snap.grants.filter((g) => !g.changed).length;
+    const counts = {
+      zones: (snap.zones ? (snap.zones.work.total_secrets + snap.zones.personal.total_secrets) : 0),
+      live: liveCnt + snap.asks.length,
+      register: snap.register.episodes.length,
+      blocked: blks,
+      policy: snap.vault.total,
+    };
+    rail.replaceChildren(h("div", { class: "rail-kicker" }, "Trust Console"));
+    CTABS.forEach((id, i) => {
+      rail.append(h("button", {
+        role: "tab",
+        "aria-selected": String(id === ctab),
+        class: id === "blocked" && blks > 0 ? "hot" : "",
+        onclick: () => switchConsoleTab(id),
+      }, h("span", { class: "k" }, String(i + 1)), h("span", { class: "lbl" }, CTITLES[id]), h("span", { class: "cnt" }, counts[id])));
+    });
+    const git = (snap.hygiene && snap.hygiene.git) || {};
+    const fcap = snap.fence || {};
+    rail.append(h("div", { class: "c-rail-foot" },
+      h("div", {}, "Git firewall: ", h("span", { style: "color:var(--" + (git.ok !== false ? "go" : "stop") + ")" }, git.ok !== false ? "clean" : "issues")),
+      h("div", {}, "bwrap: " + (fcap.bwrap ? "ok" : "missing")),
+      h("div", {}, "landlock: " + (fcap.landlock ? "ABI " + (fcap.landlock_abi || 1) : "off")),
+      h("div", {}, "palette: " + themeName)));
+
+    const cmain = $("c-main");
+    const keepScroll = cmain.scrollTop;
+    const old = document.activeElement && document.activeElement.id === "filter" ? document.activeElement : null;
+    const caret = old && [old.selectionStart, old.selectionEnd, old.selectionDirection];
+    cmain.replaceChildren();
+    ({ zones: consoleZones, live: consoleLive, register: consoleRegister, blocked: consoleBlocked, policy: consolePolicy })[ctab](cmain);
+    cmain.scrollTop = keepScroll;
+    if (caret) { const f = $("filter"); if (f) { f.focus(); f.setSelectionRange(...caret); } }
+
+    const hints = [["1-5", "views"], ["tab", "next view"], ["/", "filter"], ["R", "revoke all (confirm)"], ["esc", "close"]];
+    $("c-foot").replaceChildren(...hints.map(([k, l], n) => [n ? " · " : "", h("b", {}, k), " " + l]).flat());
+  }
+
+  function zoneCard(title, tone, sum) {
+    return h("div", { class: "tile tint-" + tone },
+      h("div", { class: "c-card-head" },
+        h("h3", {}, title),
+        h("span", { class: "pill " + tone + " num" }, sum.live_secrets + " live / " + sum.total_secrets + " secrets")),
+      h("dl", { class: "kv" },
+        h("dt", {}, "Git email"), h("dd", {}, sum.git_email || "(not set)"),
+        h("dt", {}, "Chrome"), h("dd", {}, sum.chrome_profile || "(default)"),
+        h("dt", {}, "Remotes"), h("dd", {}, (sum.git_remotes || []).join(", ") || "(none)"),
+        h("dt", {}, "Paths"), h("dd", {}, (sum.paths || []).join(", ") || "(none)")),
+      h("div", { class: "tag-list" },
+        (sum.secret_names || []).length ? sum.secret_names.map((n) => h("span", { class: "stag-item" }, n)) : h("span", { class: "note" }, "No secrets tagged.")));
+  }
+
+  function consoleZones(main) {
+    const z = snap.zones || { mode: "off", work: { secret_names: [] }, personal: { secret_names: [] }, matrix: {}, shared_names: [], untagged_names: [] };
+    const al = blockedStrip();
+    if (al) main.append(al);
+    main.append(h("div", { class: "c-grid2" },
+      zoneCard("WORK ZONE (DIGITAL TURBINE)", "burn", z.work),
+      zoneCard("PERSONAL ZONE", "frost", z.personal)));
+
+    const m = z.matrix || {};
+    main.append(h("div", { class: "tile" },
+      h("div", { class: "c-card-head" }, h("h3", {}, "FIREWALL BOUNDARY MATRIX (24H)"), h("span", { class: "pill " + (z.mode === "enforce" ? "go" : "caution") }, "mode: " + (z.mode || "off"))),
+      h("table", { class: "matrix num" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Caller Context"), h("th", {}, "Work Secrets"), h("th", {}, "Personal Secrets"), h("th", {}, "Shared"))),
+        h("tbody", {},
+          h("tr", {},
+            h("th", {}, "Work Repo / Path"),
+            h("td", { class: "allow" }, "ALLOW · " + (m.work_to_work || 0) + " runs"),
+            h("td", { class: "block" }, "BLOCK · " + (m.work_to_personal || 0) + " blocked"),
+            h("td", { class: "allow" }, "ALLOW")),
+          h("tr", {},
+            h("th", {}, "Personal Repo / Path"),
+            h("td", { class: "block" }, "BLOCK · " + (m.personal_to_work || 0) + " blocked"),
+            h("td", { class: "allow" }, "ALLOW · " + (m.personal_to_personal || 0) + " runs"),
+            h("td", { class: "allow" }, "ALLOW"))))));
+
+    main.append(h("div", { class: "c-grid2" },
+      h("div", { class: "tile" },
+        h("div", { class: "c-card-head" }, h("h3", {}, "SHARED SECRETS"), h("span", { class: "pill go num" }, z.shared_count || 0)),
+        h("div", { class: "tag-list" }, (z.shared_names || []).length ? z.shared_names.map((n) => h("span", { class: "stag-item" }, n)) : h("span", { class: "note" }, "None"))),
+      h("div", { class: "tile" },
+        h("div", { class: "c-card-head" }, h("h3", {}, "UNTAGGED SECRETS"), h("span", { class: "pill caution num" }, z.untagged_count || 0)),
+        h("div", { class: "tag-list" }, (z.untagged_names || []).length ? z.untagged_names.map((n) => h("span", { class: "stag-item" }, n)) : h("span", { class: "note" }, "All secrets are zoned.")))));
+  }
+
+  function consoleLive(main) {
+    const leftCol = h("div", { style: "display:flex;flex-direction:column;gap:8px;min-width:0;" });
+    const rightCol = h("div", { style: "display:flex;flex-direction:column;gap:8px;min-width:0;" });
+    liveBody(leftCol, false);
+    asksBody(rightCol);
+    main.append(h("div", { class: "c-split" }, leftCol, rightCol));
+  }
+
+  function filteredEpisodes() {
+    return snap.register.episodes.filter((e) => {
+      if (regKind !== "all" && e.kind !== regKind) return false;
+      if (regZone !== "all" && e.context_zone !== regZone && e.secret_zone !== regZone) return false;
+      return matches(e.names, e.cwd, e.who, e.why, e.kind, e.context_zone, e.secret_zone, e.detail, e.cmd);
+    });
+  }
+
+  function consoleRegister(main) {
+    main.append(h("div", { class: "tile day", style: "padding:9px 11px" }, dayStripSvg()));
+    const controls = h("div", { style: "display:flex;gap:10px;align-items:center;flex-wrap:wrap;" });
+    const input = h("input", { id: "filter", placeholder: "filter by secret, dir, agent, cmd, or error", value: filterText,
+      oninput: (e) => { filterText = e.target.value; epSel = 0; renderConsole(); } });
+    controls.append(h("label", { class: "filter", style: "flex:1;min-width:220px;" }, h("span", {}, "/"), input));
+    const kindChips = h("div", { class: "chips" },
+      ["all", "run", "grant", "blocked", "fence", "missed", "denied", "revoke"].map((k) =>
+        h("button", { class: "fchip" + (regKind === k ? " active" : ""), onclick: () => { regKind = k; epSel = 0; renderConsole(); } }, k)));
+    const zoneChips = h("div", { class: "chips" },
+      ["all", "work", "personal", "shared", "mixed"].map((z) =>
+        h("button", { class: "fchip" + (regZone === z ? " active" : ""), onclick: () => { regZone = z; epSel = 0; renderConsole(); } }, z === "all" ? "any zone" : z)));
+    controls.append(kindChips, zoneChips);
+    main.append(controls);
+
+    const eps = filteredEpisodes();
+    if (epSel >= eps.length) epSel = 0;
+    const listCol = h("div", { style: "display:flex;flex-direction:column;gap:6px;min-width:0;" });
+    if (!eps.length) {
+      listCol.append(h("div", { class: "tile empty" }, "No matching events."));
+    } else {
+      eps.forEach((e, idx) => {
+        const [head, sub] = episodeSummary(e);
+        listCol.append(h("div", {
+          class: "tile ep" + (e.kind === "blocked" ? " tint-stop" : "") + (idx === epSel ? " sel" : ""),
+          onclick: () => { epSel = idx; renderConsole(); },
+        },
+          h("span", { class: "t num" }, hhmm(e.start)),
+          h("span", { class: "h" }, h("i", { class: "k-" + e.kind }), head, zoneBadge(e.secret_zone), e.fence ? h("span", { class: "zbadge fence" }, "fenced") : null),
+          h("span", { class: "s" }, sub)));
+      });
+    }
+
+    const insp = h("div", { class: "tile inspector" });
+    const cur = eps[epSel];
+    if (!cur) {
+      insp.append(h("div", { class: "empty" }, "Select an event to inspect its process tree."));
+    } else {
+      const chain = (cur.chain && cur.chain.length) ? cur.chain : [cur.who || "unknown"];
+      insp.append(
+        h("div", { class: "c-card-head" }, h("h3", {}, "EVENT & PROCESS TREE"), h("span", { class: "pill " + (cur.kind === "blocked" ? "stop" : cur.kind === "fence" ? "violet" : "frost") }, cur.kind)),
+        h("dl", { class: "kv" },
+          h("dt", {}, "Time"), h("dd", { class: "num" }, new Date(t(cur.start)).toLocaleString()),
+          h("dt", {}, "Who"), h("dd", {}, cur.who || "unknown"),
+          h("dt", {}, "Context zone"), h("dd", {}, cur.context_zone || "neutral"),
+          h("dt", {}, "Secret zone"), h("dd", {}, cur.secret_zone || "none"),
+          cur.cwd ? [h("dt", {}, "Directory"), h("dd", {}, cur.cwd)] : null,
+          cur.cmd ? [h("dt", {}, "Command"), h("dd", {}, cur.cmd)] : null,
+          cur.names && cur.names.length ? [h("dt", {}, "Secrets"), h("dd", {}, cur.names.join(", "))] : null,
+          cur.fence ? [h("dt", {}, "Sandbox"), h("dd", {}, (cur.fence_backend || "auto") + (cur.fence_root ? " · " + cur.fence_root : ""))] : null,
+          cur.why ? [h("dt", {}, "Outcome"), h("dd", { class: cur.kind === "blocked" || cur.failed ? "bad" : "" }, cur.why)] : null,
+          cur.detail ? [h("dt", {}, "Detail"), h("dd", {}, cur.detail)] : null),
+        h("div", { class: "sect", style: "margin-top:10px;padding-bottom:6px;" }, "Process Ancestry"),
+        h("div", { class: "chain-box" },
+          chain.map((proc, i) => h("div", { class: "chain-node num" }, h("span", {}, i === 0 ? "proc" : "parent"), i > 0 ? "< " : "", proc))));
+    }
+    main.append(h("div", { class: "c-split" }, listCol, insp));
+  }
+
+  function consoleBlocked(main) {
+    const blks = snap.blocked || [];
+    main.append(h("div", { class: "c-card-head" },
+      h("h3", {}, "BLOCKED CROSS-ZONE & SANDBOX EVENTS"),
+      blks.length ? h("button", { class: "btn warn", onclick: () => act("dismiss_blocked", { keys: blks.map((x) => x.key) }) }, "Dismiss all (" + blks.length + ")") : null));
+    if (!blks.length) {
+      main.append(h("div", { class: "tile empty" }, h("b", {}, "No blocked events in the last 24 hours."),
+        "Cross-zone secret requests and refused sandbox mounts appear here."));
+      return;
+    }
+    for (const b of blks) {
+      main.append(h("div", { class: "tile tint-stop" },
+        h("div", { class: "c-card-head" },
+          h("div", { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap;" },
+            h("span", { class: "pill stop" }, b.kind),
+            h("b", { style: "color:var(--bright)" }, (b.names && b.names.length) ? b.names.join(", ") : (b.cmd || "sandbox")),
+            h("span", { class: "note num" }, new Date(t(b.ts)).toLocaleString())),
+          h("button", { class: "btn", onclick: () => act("dismiss_blocked", { keys: [b.key] }) }, "Dismiss")),
+        h("dl", { class: "kv" },
+          h("dt", {}, "Caller"), h("dd", {}, b.who + (b.cmd ? " · " + b.cmd : "")),
+          h("dt", {}, "Directory"), h("dd", {}, b.cwd || "(unknown)"),
+          h("dt", {}, "Zones"), h("dd", {}, (b.context_zone || "neutral") + " -> " + (b.secret_zone || "n/a")),
+          b.fence_backend ? [h("dt", {}, "Sandbox"), h("dd", {}, b.fence_backend + (b.fence_root ? " · " + b.fence_root : ""))] : null,
+          b.reason ? [h("dt", {}, "Reason"), h("dd", { class: "bad" }, b.reason)] : null),
+        b.chain && b.chain.length ? h("div", { class: "chain-box", style: "margin-top:8px;" }, h("div", { class: "chain-node" }, h("span", {}, "ancestry"), b.chain.join(" < "))) : null));
+    }
+  }
+
+  function consolePolicy(main) {
+    const z = snap.zones || {};
+    const pol = z.policy || {};
+    const git = (snap.hygiene && snap.hygiene.git) || {};
+    const br = (snap.hygiene && snap.hygiene.browser) || {};
+    const fc = snap.fence || {};
+    const pf = pol.fence || {};
+
+    main.append(h("div", { class: "c-grid2" },
+      h("div", { class: "tile" },
+        h("div", { class: "c-card-head" }, h("h3", {}, "GIT FIREWALL HYGIENE"), h("span", { class: "pill " + (git.ok !== false ? "go" : "stop") }, git.ok !== false ? "clean" : "issues")),
+        h("div", {},
+          h("div", { class: "hrow" }, h("span", {}, "~/.git-credentials absent"), h("span", { class: git.git_credentials_file ? "bad" : "" }, git.git_credentials_file ? "PRESENT" : "ok")),
+          h("div", { class: "hrow" }, h("span", {}, "helper = store retired"), h("span", { class: git.store_helper ? "bad" : "" }, git.store_helper ? "ACTIVE" : "ok")),
+          h("div", { class: "hrow num" }, h("span", {}, "includeIf rules"), h("span", {}, String(git.include_if_count || 0))),
+          h("div", { class: "hrow num" }, h("span", {}, "Repos audited"), h("span", {}, (git.work_repos || 0) + " work · " + (git.personal_repos || 0) + " personal")),
+          (git.issues || []).map((iss) => h("div", { class: "hrow bad" }, iss)))),
+      h("div", { class: "tile" },
+        h("div", { class: "c-card-head" }, h("h3", {}, "SANDBOX (FENCE) POLICY"), h("span", { class: "pill " + (fc.enabled ? "go" : "caution") }, fc.enabled ? "default on" : "opt-in")),
+        h("dl", { class: "kv" },
+          h("dt", {}, "Backend"), h("dd", {}, (fc.backend || "auto") + " (bwrap=" + !!fc.bwrap + ", landlock=" + (fc.landlock ? "ABI " + fc.landlock_abi : "no") + ")"),
+          h("dt", {}, "Source"), h("dd", {}, fc.source || "policy"),
+          h("dt", {}, "RW caches"), h("dd", {}, ((pf.rw_caches || []).length || "defaults") + ((pf.extra_rw || []).length ? " +" + pf.extra_rw.length + " extra" : "")),
+          h("dt", {}, "Blocked"), h("dd", {}, (pf.blocked_paths || []).join(", ") || "default sensitive paths")))));
+
+    main.append(h("div", { class: "tile" },
+      h("div", { class: "c-card-head" }, h("h3", {}, "CHROME PROFILE ROUTING"), h("span", { class: "pill " + (br.configured ? "go" : "caution") }, br.configured ? ("default: " + (br.default_profile || "Profile 3")) : "not configured")),
+      br.configured && br.rules && br.rules.length
+        ? br.rules.map((r) => h("div", { class: "hrow" },
+            h("span", {}, zoneBadge(r.zone), " ", h("b", { style: "color:var(--bright)" }, r.profile)),
+            h("span", { class: "note", style: "text-align:right;overflow-wrap:anywhere;" }, (r.patterns || []).join(", "))))
+        : h("div", { class: "note" }, "Configure [browser_routing] in ~/.config/lamproom/defaults.toml.")));
+
+    const vWrap = h("div", { style: "display:flex;flex-direction:column;gap:8px;" });
+    vaultBody(vWrap, false);
+    main.append(vWrap);
+  }
+
+  function parseDur(str) {
     let total = 0, m;
     const re = /(\d+(?:\.\d+)?)(h|m|s)/g;
-    while ((m = re.exec(s || ""))) total += parseFloat(m[1]) * ({ h: 3600, m: 60, s: 1 })[m[2]];
+    while ((m = re.exec(str || ""))) total += parseFloat(m[1]) * ({ h: 3600, m: 60, s: 1 })[m[2]];
     return total;
   }
 
   const FOOT = {
-    live: [["r", "revoke"], ["R", "revoke all"], ["e", "+1h"], ["j/k", "select"], ["esc", "close"]],
-    asks: [["g", "grant missed"], ["d", "dismiss"], ["j/k", "select"], ["esc", "close"]],
-    register: [["/", "filter"], ["tab", "next tab"], ["esc", "close"]],
-    vault: [["/", "filter"], ["tab", "next tab"], ["esc", "close"]],
+    live: [["r", "revoke"], ["R", "revoke all"], ["e", "+1h"], ["W", "open console"], ["esc", "close"]],
+    asks: [["g", "grant missed"], ["d", "dismiss"], ["W", "open console"], ["esc", "close"]],
+    register: [["/", "filter"], ["W", "open console"], ["tab", "next tab"], ["esc", "close"]],
+    vault: [["/", "filter"], ["W", "open console"], ["tab", "next tab"], ["esc", "close"]],
   };
 
-  // refresh redraws what changed, but never under a held mouse button: the
-  // click would land on an element that is gone, and do nothing.
   let pressed = false, stale = false;
   function refresh() {
     if (!open) return;
@@ -786,7 +1245,6 @@
   }
   function released() {
     if (!pressed) return;
-    // After the click this release makes.
     setTimeout(() => { pressed = false; if (stale) { stale = false; refresh(); } }, 0);
   }
   window.addEventListener("pointerdown", () => { pressed = true; }, true);
@@ -794,22 +1252,25 @@
 
   function render(fromTop) {
     if (!snap) return;
+    if (consoleMode) { renderConsole(); return; }
     lampChip();
+    renderQuickbar();
     renderTabs();
     const main = $("body");
     const keepScroll = fromTop ? 0 : main.scrollTop;
     const old = document.activeElement && document.activeElement.id === "filter" ? document.activeElement : null;
     const caret = old && [old.selectionStart, old.selectionEnd, old.selectionDirection];
     main.replaceChildren();
-    ({ live: liveBody, asks: asksBody, register: registerBody, vault: vaultBody })[tab](main);
+    if (tab === "live") liveBody(main, true);
+    else if (tab === "asks") asksBody(main);
+    else if (tab === "register") registerBody(main);
+    else vaultBody(main);
     main.scrollTop = keepScroll;
     const keys = FOOT[tab].slice();
     if (tab === "live" && snap.bundles.some((b) => b.key)) keys.splice(keys.length - 1, 0, [snap.bundles.filter((b) => b.key).map((b) => b.key).join("/"), "bundle"]);
     $("foot").replaceChildren(...keys.map(([k, l], n) => [n ? " · " : "", h("b", {}, k), " " + l]).flat());
     if (caret) { const f = $("filter"); if (f) { f.focus(); f.setSelectionRange(...caret); } }
   }
-  // switchTab shows another tab in place. Only opening the panel plays
-  // the rows in; a tab switch slides the new body in.
   function switchTab(id) {
     if (id === tab) return;
     const dir = TABS.indexOf(id) > TABS.indexOf(tab) ? "from-right" : "from-left";
@@ -823,8 +1284,12 @@
     report();
     tellTab();
   }
-  // tellTab lets broker know which tab shows, so a click on the bar that
-  // asks for another one switches to it instead of closing the panel.
+  function switchConsoleTab(id) {
+    if (id === ctab) return;
+    ctab = id; sel = 0; epSel = 0; filterText = "";
+    $("c-main").scrollTop = 0;
+    renderConsole();
+  }
   function tellTab() { post({ type: "tab", tab }); }
   function renderBodyOnly() {
     const main = $("body");
@@ -835,13 +1300,11 @@
     document.querySelectorAll(".grant, .missed").forEach((el, i) => el.classList.toggle("sel", i === sel));
   }
 
-  // Countdowns move every second between snapshots while the panel is open.
   function startCountdowns() {
     if (countdownTimer !== null) return;
     let secs = 0;
     countdownTimer = setInterval(() => {
       if (!open || !snap) return;
-      // "last 3m ago", the day strip and the ring's color age by themselves.
       if (++secs % 60 === 0) refresh();
       document.querySelectorAll("[data-ring]").forEach((host) => {
         const g = snap.grants.find((x) => x.id === host.getAttribute("data-ring"));
@@ -860,31 +1323,49 @@
     countdownTimer = null;
   }
 
-  // ---------- keys
+  $("open-console-btn").addEventListener("click", () => openConsoleTab(snap && snap.blocked && snap.blocked.length ? "blocked" : "zones"));
+
   document.addEventListener("keydown", (e) => {
-    // A closing panel may still have the keyboard (see DESIGN.md), and a
-    // key must not press the button it was closed with.
     if (!open) { e.preventDefault(); return; }
     if (!snap) return;
     const inFilter = e.target && e.target.id === "filter";
-    // The shared keyboard rules (bar-anchor's src/keys.rs): a chord is never
-    // a letter, a held letter acts once, and Shift alone, not Caps Lock,
-    // tells r from R.
     const chord = e.ctrlKey || e.altKey || e.metaKey || ["Super", "Hyper", "OS"].some((m) => e.getModifierState(m));
     if (chord) return;
     const letter = e.key.length === 1;
     const key = letter ? (e.shiftKey ? e.key.toUpperCase() : e.key.toLowerCase()) : e.key;
     if (e.key === "Escape") {
-      if (inFilter && filterText) { filterText = ""; e.target.value = ""; renderBodyOnly(); return; }
+      if (inFilter && filterText) { filterText = ""; e.target.value = ""; if (consoleMode) renderConsole(); else renderBodyOnly(); return; }
       if (inFilter) { e.target.blur(); return; }
       hide(null, "escape"); return;
     }
     if (e.key === "Tab") {
       e.preventDefault();
-      const i = TABS.indexOf(tab);
-      switchTab(TABS[(i + (e.shiftKey ? TABS.length - 1 : 1)) % TABS.length]); return;
+      if (consoleMode) {
+        const i = CTABS.indexOf(ctab);
+        switchConsoleTab(CTABS[(i + (e.shiftKey ? CTABS.length - 1 : 1)) % CTABS.length]);
+      } else {
+        const i = TABS.indexOf(tab);
+        switchTab(TABS[(i + (e.shiftKey ? TABS.length - 1 : 1)) % TABS.length]);
+      }
+      return;
     }
     if (inFilter || (letter && e.repeat)) return;
+    if (consoleMode) {
+      if (/^[1-5]$/.test(e.key)) { switchConsoleTab(CTABS[+e.key - 1]); return; }
+      if (e.key === "/" && (ctab === "register" || ctab === "policy")) { e.preventDefault(); const f = $("filter"); if (f) f.focus(); return; }
+      if (key === "R" && snap.grants.length) {
+        if (Date.now() < revokeArmedUntil) { revokeArmedUntil = 0; clearTimeout(revokeArmTimer); act("revoke_all", {}); }
+        else { revokeArmedUntil = Date.now() + 3000; clearTimeout(revokeArmTimer); revokeArmTimer = setTimeout(() => { revokeArmedUntil = 0; refresh(); }, 3050); refresh(); }
+        return;
+      }
+      if (ctab === "register") {
+        const eps = filteredEpisodes();
+        if ((key === "j" || e.key === "ArrowDown") && eps.length) { epSel = Math.min(eps.length - 1, epSel + 1); renderConsole(); e.preventDefault(); return; }
+        if ((key === "k" || e.key === "ArrowUp") && eps.length) { epSel = Math.max(0, epSel - 1); renderConsole(); e.preventDefault(); return; }
+      }
+      return;
+    }
+    if (key === "W") { openConsoleTab(snap.blocked && snap.blocked.length ? "blocked" : "zones"); return; }
     if (/^[1-4]$/.test(e.key)) { switchTab(TABS[+e.key - 1]); return; }
     if (e.key === "/" && (tab === "register" || tab === "vault")) { e.preventDefault(); const f = $("filter"); if (f) f.focus(); return; }
     const rows = tab === "live" ? snap.grants : tab === "asks" ? snap.missed : [];
@@ -907,10 +1388,10 @@
   $("backdrop").addEventListener("mousedown", () => hide(null, "click outside"));
   $("panel").setAttribute("tabindex", "-1");
 
-  // ---------- messages from broker
   const COLOR_RE = /^(?:#[0-9a-fA-F]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*[0-9.]+)?\s*\))$/;
   function applyTheme(th) {
     th = th || {};
+    if (th.name) themeName = th.name;
     const vars = [];
     if (th.font && /^[\w\s,"'.-]+$/.test(th.font)) {
       vars.push("--font:" + th.font + ", monospace");
@@ -931,9 +1412,7 @@
       const df = Number(th.drawer.scale_factor);
       if (Number.isFinite(df) && df >= 0.8 && df <= 1.6) nextCfg.scale_factor = df;
       if (typeof th.drawer.auto_width === "boolean") nextCfg.auto_width = th.drawer.auto_width;
-      if (th.drawer.scrim === "off" || th.drawer.scrim === "subtle" || th.drawer.scrim === "strong") {
-        nextCfg.scrim = th.drawer.scrim;
-      }
+      if (th.drawer.scrim === "off" || th.drawer.scrim === "subtle" || th.drawer.scrim === "strong") nextCfg.scrim = th.drawer.scrim;
       const da = Number(th.drawer.panel_alpha);
       if (Number.isFinite(da) && da >= 0.5 && da <= 1.0) nextCfg.panel_alpha = da;
     }
@@ -943,51 +1422,61 @@
       css += `#panel{background:color-mix(in srgb,var(--menu) ${pct}%,transparent);}`;
     }
     const f = drawerCfg.scale_factor;
-    if (Math.abs(f - 1) >= 1e-3) {
-      const s = (px) => (Math.round(px * f * 2) / 2) + "px";
-      const si = (px) => Math.round(px * f) + "px";
-      css += `body{font-size:${s(13)};}`
+    if (Math.abs(f - 1) >= 1e-3 && !consoleMode) {
+      const px = (v) => (Math.round(v * f * 2) / 2) + "px";
+      const si = (v) => Math.round(v * f) + "px";
+      css += `body{font-size:${px(13)};}`
         + `#panel{padding:${si(12)} ${si(12)} 0;}`
-        + `header .name{font-size:${s(12)};}`
-        + `header .meta,.chip,footer,.note,.gwho,.guse,.vrow .d,.vrow .f{font-size:${s(11)};}`
-        + `footer b,.btn kbd,.gnames .bundle,.says small{font-size:${s(10.5)};}`
-        + `.btn,.kv,.says,.waiting,.missed,.ep,.vrow{font-size:${s(11.5)};}`
-        + `.strip,.empty{font-size:${s(12)};}`
-        + `.sect,.vstats span,.vrow .tr{font-size:${s(10)};font-weight:700;}`
-        + `.gnames{font-size:${s(13.5)};}`
-        + `.vstats b{font-size:${s(17)};}`
+        + `header .name{font-size:${px(12)};}`
+        + `header .meta,.chip,footer,.note,.gwho,.guse,.vrow .d,.vrow .f,.quickbar{font-size:${px(11)};}`
+        + `footer b,.btn kbd,.gnames .bundle,.says small,.pill,.zbadge{font-size:${px(10.5)};}`
+        + `.btn,.kv,.says,.waiting,.missed,.ep,.vrow{font-size:${px(11.5)};}`
+        + `.strip,.empty{font-size:${px(12)};}`
+        + `.sect,.vstats span,.vrow .tr{font-size:${px(10.5)};font-weight:700;}`
+        + `.gnames{font-size:${px(13)};}`
+        + `.vstats b{font-size:${px(17)};}`
         + `.filter{min-height:${si(30)};padding:0 ${si(10)};}`;
     }
     $("theme").textContent = css;
     $("user").textContent = th.css || "";
     syncScrim(open);
-    if (open) place();
+    if (open && consoleMode) renderConsole();
+    else if (open) place();
   }
+
   function receive(line) {
     let m;
     try { m = JSON.parse(line); } catch (e) { return; }
     switch (m.type) {
       case "init":
+        if (m.mode) setMode(m.mode);
+        applyTheme(m.theme);
+        break;
       case "theme":
-        // The font and palette every drawer uses, then the user's own board.css.
         applyTheme(m.theme);
         break;
       case "snapshot":
         snap = m.snapshot;
         skew = Date.now() - t(snap.now);
+        if (fencePending) fencePending = false;
         if (sel >= Math.max(1, (tab === "asks" ? snap.missed : snap.grants).length)) sel = 0;
         refresh();
         break;
       case "tab":
-        if (open && TABS.includes(m.tab)) switchTab(m.tab);
+        if (consoleMode && open && CTABS.includes(m.tab)) switchConsoleTab(m.tab);
+        else if (open && TABS.includes(m.tab)) switchTab(m.tab);
         break;
       case "show":
-        show(m.anchor, m.tab, m.opening);
+        show(m.anchor, m.tab, m.opening, m.mode);
         break;
       case "hide":
         hide(null, "asked");
         break;
       case "result":
+        if (pending[m.id] === "fence_toggle") {
+          fencePending = false;
+          refresh();
+        }
         delete pending[m.id];
         toast(m.text, !m.ok, m.hold ? 9000 : 0);
         break;
@@ -996,7 +1485,6 @@
         break;
     }
   }
-  // A press outside closed opening id, and the window has let go already.
   function close(id) { if (id === opening) hide(null, "click outside"); }
   window.board = { receive, close };
   post({ type: "ready" });

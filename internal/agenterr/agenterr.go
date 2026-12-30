@@ -44,6 +44,10 @@ const (
 	Denied Code = "denied"
 	// RequestTimeout means nobody answered a request in time.
 	RequestTimeout Code = "request_timeout"
+	// ZoneBlocked means a trust-zone policy denied using a secret in this context.
+	ZoneBlocked Code = "zone_blocked"
+	// FenceBlocked means the sandbox policy refused to run or mount a path.
+	FenceBlocked Code = "fence_blocked"
 )
 
 // Exit statuses follow sysexits.h where one fits. exec passes the child's
@@ -59,6 +63,8 @@ var exitCodes = map[Code]int{
 	NeedsHuman:      75, // EX_TEMPFAIL: retry once a human has acted
 	NoGrant:         77, // EX_NOPERM
 	Denied:          77, // EX_NOPERM
+	ZoneBlocked:     77, // EX_NOPERM
+	FenceBlocked:    77, // EX_NOPERM
 	RequestTimeout:  75, // EX_TEMPFAIL
 	UnknownSecret:   78,
 	CannotExec:      126, // as a shell reports it

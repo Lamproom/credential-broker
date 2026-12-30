@@ -74,3 +74,6 @@ func Exe(pid int) (string, error) {
 
 // Cwd would need reading pid's PEB; broker shows no directory on Windows.
 func Cwd(int) (string, error) { return "", ErrUnsupported }
+
+// AncestorCwds is unsupported on Windows.
+func AncestorCwds(int) []string { return nil }

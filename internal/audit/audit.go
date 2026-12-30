@@ -45,6 +45,8 @@ const (
 	// long it ran, under the same pid. An exec with no exit had broker
 	// killed before its child finished, or is still running.
 	Exit Action = "exit"
+	// Fence runs a command inside the broker sandbox without secrets.
+	Fence Action = "fence"
 )
 
 // Entry is one line of the log.
@@ -76,9 +78,17 @@ type Entry struct {
 	CopyTo []string `json:"copy_to,omitempty"`
 	// Via is where an approved request was approved: "desktop" for the
 	// request window, or "phone NAME" for an enrolled phone.
-	Via      string   `json:"via,omitempty"`
-	PID      int      `json:"pid"`
-	Ancestry []string `json:"ancestry"`
+	Via string `json:"via,omitempty"`
+	// Zone is the secret trust zone ("work", "personal", "shared", or "mixed").
+	Zone string `json:"zone,omitempty"`
+	// ContextZone is the resolved trust zone of the caller ("work" or "personal").
+	ContextZone string `json:"context_zone,omitempty"`
+	// Fence reports whether the command ran inside the execution sandbox.
+	Fence        bool     `json:"fence,omitempty"`
+	FenceBackend string   `json:"fence_backend,omitempty"`
+	FenceRoot    string   `json:"fence_root,omitempty"`
+	PID          int      `json:"pid"`
+	Ancestry     []string `json:"ancestry"`
 }
 
 // lockWait bounds how long Append waits for another process to finish its
@@ -127,6 +137,8 @@ func (e *Entry) bound() {
 		}
 	}
 	e.Cmd, e.Reason, e.Cwd = cut(e.Cmd, maxCmd), cut(e.Reason, maxReason), cut(e.Cwd, maxPath)
+	e.Zone, e.ContextZone = cut(e.Zone, 32), cut(e.ContextZone, 32)
+	e.FenceBackend, e.FenceRoot = cut(e.FenceBackend, 32), cut(e.FenceRoot, maxPath)
 }
 
 // cut is s cut to at most max bytes, at a character boundary.

@@ -18,7 +18,7 @@ func platformInit() {
 }
 
 func protocolOut() (*os.File, error) { return os.Stdout, nil }
-func newWindow(string)               {}
+func newWindow(string, bool)         {}
 func runWindow()                     {}
 func quitWindow()                    {}
 func hideWindow()                    {}

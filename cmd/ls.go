@@ -9,13 +9,16 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Lamproom/credential-broker/internal/audit"
+	"github.com/Lamproom/credential-broker/internal/paths"
 	"github.com/Lamproom/credential-broker/internal/plain"
 	"github.com/Lamproom/credential-broker/internal/vault"
+	"github.com/Lamproom/credential-broker/internal/zone"
 )
 
 // lsEntry is one secret in ls output. Never values.
 type lsEntry struct {
 	vault.Secret
+	Zone    string     `json:"zone,omitempty"`
 	Granted bool       `json:"granted"`
 	Expires *time.Time `json:"expires"`
 	// Changed means a grant is still in place, but its value changed in
@@ -52,6 +55,10 @@ func newLsCmd() *cobra.Command {
 			if cpErr != nil {
 				fmt.Fprintf(c.ErrOrStderr(), "copies not shown: %v\n", cpErr)
 			}
+			var zp *zone.Policy
+			if p, perr := paths.Resolve(); perr == nil {
+				zp, _ = zone.Load(p.ZonesConfig())
+			}
 			entries := make([]lsEntry, 0, len(secrets))
 			for _, s := range secrets {
 				if s.BadMeta {
@@ -63,7 +70,8 @@ func newLsCmd() *cobra.Command {
 						return err
 					}
 				}
-				e := lsEntry{Secret: s, Granted: st.Live, Changed: st.Changed, Copies: copies[s.Name]}
+				effZone, _ := zp.SecretZone(s)
+				e := lsEntry{Secret: s, Zone: effZone, Granted: st.Live, Changed: st.Changed, Copies: copies[s.Name]}
 				if st.Live {
 					e.Expires = st.Expires
 				}

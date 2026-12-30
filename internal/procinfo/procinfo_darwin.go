@@ -71,3 +71,6 @@ func execPath(pid int) (string, error) {
 	}
 	return string(path), nil
 }
+
+// AncestorCwds is unsupported on macOS.
+func AncestorCwds(int) []string { return nil }

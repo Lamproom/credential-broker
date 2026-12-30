@@ -12,7 +12,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Lamproom/credential-broker/internal/board"
+	"github.com/Lamproom/credential-broker/internal/fence"
 	"github.com/Lamproom/credential-broker/internal/paths"
+	"github.com/Lamproom/credential-broker/internal/zone"
 )
 
 type doctorCheck struct {
@@ -101,6 +103,40 @@ func runDoctor() doctorReport {
 		add("board", "fail", err.Error())
 	} else {
 		add("board", "ok", p.BoardConfig())
+	}
+
+	if pol, err := zone.Load(p.ZonesConfig()); err != nil {
+		add("zones", "fail", err.Error())
+	} else if !pol.Exists {
+		add("zones", "info", fmt.Sprintf("no zones.toml at %s (trust zones off)", p.ZonesConfig()))
+	} else {
+		w, pers, sh := pol.RuleCounts()
+		add("zones", "ok", fmt.Sprintf("mode=%s (%d work, %d personal, %d shared rules)", pol.Mode, w, pers, sh))
+	}
+
+	fcap := fence.Probe()
+	if !fcap.Supported {
+		add("fence", "info", "Linux only")
+	} else if fcap.Bwrap || fcap.Landlock {
+		parts := []string{}
+		if fcap.Bwrap {
+			parts = append(parts, "bwrap")
+		}
+		if fcap.Landlock {
+			parts = append(parts, fmt.Sprintf("landlock ABI %d", fcap.LandlockABI))
+		}
+		add("fence", "ok", strings.Join(parts, ", "))
+	} else {
+		add("fence", "warn", "neither bwrap nor Landlock available")
+	}
+
+	if home, herr := os.UserHomeDir(); herr == nil {
+		hy := zone.InspectGitHygiene(home, filepath.Join(home, "Sites"))
+		if hy.OK {
+			add("git-firewall", "ok", fmt.Sprintf("%d work, %d personal repos clean", hy.WorkRepos, hy.PersonalRepos))
+		} else {
+			add("git-firewall", "fail", strings.Join(hy.Issues, "; "))
+		}
 	}
 
 	if _, err := userKeyring(); err != nil {
