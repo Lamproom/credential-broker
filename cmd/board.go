@@ -638,6 +638,19 @@ func loadLockedState(p paths.Paths, entries []audit.Entry, now time.Time) *board
 	return &l
 }
 
+func isNoVault(err error) bool {
+	var ae *agenterr.Error
+	return errors.As(err, &ae) && ae.Code == agenterr.NoVault
+}
+
+func shortHost() string {
+	host, _ := os.Hostname()
+	if i := strings.IndexByte(host, '.'); i > 0 {
+		host = host[:i]
+	}
+	return host
+}
+
 // barLamp gathers only what the waybar lamp needs.
 func barLamp(p paths.Paths) (board.Lamp, *board.Config, error) {
 	cfg, err := cachedBoardConfig(p.BoardConfig())
@@ -645,6 +658,9 @@ func barLamp(p paths.Paths) (board.Lamp, *board.Config, error) {
 		return board.Lamp{}, nil, agenterr.New(agenterr.Usage, "%v", err)
 	}
 	v, err := cachedVault(p)
+	if isNoVault(err) {
+		return board.Lamp{Level: "quiet", Tooltip: board.NoVaultTooltip}, cfg, nil
+	}
 	if err != nil {
 		return board.Lamp{}, cfg, err
 	}
@@ -688,6 +704,9 @@ func boardSnapshot(p paths.Paths) (board.Snapshot, *board.Config, error) {
 		return board.Snapshot{}, nil, agenterr.New(agenterr.Usage, "%v", err)
 	}
 	v, err := cachedVault(p)
+	if isNoVault(err) {
+		return board.BuildNoVault(shortHost(), cfg, time.Now()), cfg, nil
+	}
 	if err != nil {
 		return board.Snapshot{}, cfg, err
 	}
@@ -697,10 +716,7 @@ func boardSnapshot(p paths.Paths) (board.Snapshot, *board.Config, error) {
 	}
 	now := time.Now()
 	in := board.Input{Now: now, Secrets: secrets, Config: cfg, Zone: string(v.Config().Zone()), Alive: brokerAlive}
-	in.Host, _ = os.Hostname()
-	if i := strings.IndexByte(in.Host, '.'); i > 0 {
-		in.Host = in.Host[:i]
-	}
+	in.Host = shortHost()
 	in.Home, _ = os.UserHomeDir()
 	_, in.Device = approveBy(v.Config())
 	var needGrants []string

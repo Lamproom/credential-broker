@@ -480,3 +480,20 @@ func TestBarLampMatchesSnapshot(t *testing.T) {
 	mustRun(t, "revoke", "--all")
 	check("after-revoke")
 }
+
+func TestBarAndBoardNoVault(t *testing.T) {
+	t.Setenv("BROKER_HOME", t.TempDir())
+	clearLogCache()
+	t.Cleanup(clearLogCache)
+	b := barOnce(t)
+	if b.Class != "quiet" || !strings.Contains(b.Tooltip, "broker init") {
+		t.Fatalf("no-vault bar: %+v", b)
+	}
+	s := boardJSON(t)
+	if !s.NoVault || s.Lamp.Level != "quiet" {
+		t.Fatalf("no-vault board: %+v", s)
+	}
+	if s.Grants == nil || s.Asks == nil || s.Missed == nil || s.Bundles == nil || s.Register.Strip == nil || s.Register.Episodes == nil || s.Vault.Rows == nil {
+		t.Fatalf("no-vault board has nil slice: %+v", s)
+	}
+}

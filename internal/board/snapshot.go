@@ -46,12 +46,16 @@ type GrantIn struct {
 	Changed bool
 }
 
+// NoVaultTooltip is shown by the bar lamp and drawer before broker init runs.
+const NoVaultTooltip = "No vault set up yet\nRun broker init --identity FILE to create one"
+
 // Snapshot is what the lamp and the panel show.
 type Snapshot struct {
 	Now      time.Time   `json:"now"`
 	Host     string      `json:"host"`
 	Zone     string      `json:"zone"`
 	Device   string      `json:"device,omitempty"`
+	NoVault  bool        `json:"no_vault,omitempty"`
 	Lamp     Lamp        `json:"lamp"`
 	Grants   []GrantRow  `json:"grants"`
 	Asks     []AskRow    `json:"asks"`
@@ -60,6 +64,29 @@ type Snapshot struct {
 	Register Register    `json:"register"`
 	Vault    VaultView   `json:"vault"`
 	Bundles  []BundleRow `json:"bundles"`
+}
+
+// BuildNoVault returns a calm empty snapshot for a machine before broker init.
+func BuildNoVault(host string, cfg *Config, now time.Time) Snapshot {
+	if cfg == nil {
+		cfg = &Config{}
+		cfg.Defaults()
+	}
+	return Snapshot{
+		Now:     now,
+		Host:    host,
+		NoVault: true,
+		Lamp: Lamp{
+			Level:   "quiet",
+			Tooltip: NoVaultTooltip,
+		},
+		Grants:   []GrantRow{},
+		Asks:     []AskRow{},
+		Missed:   []MissedRow{},
+		Bundles:  []BundleRow{},
+		Register: Register{Strip: []StripMark{}, Episodes: []Episode{}},
+		Vault:    VaultView{Rows: []VaultRow{}},
+	}
 }
 
 // Lamp is the bar icon's state. Level is one of quiet, live, ending,

@@ -526,6 +526,13 @@
   // ---------- rendering
   function lampChip() {
     const l = snap.lamp, c = $("chip");
+    if (snap.no_vault) {
+      c.className = "chip quiet";
+      $("lamp").className = "quiet";
+      c.textContent = "no vault";
+      $("meta").textContent = [snap.host, "no vault yet"].filter(Boolean).join(" · ");
+      return;
+    }
     const text = {
       quiet: "nothing live", live: l.count + " live", ending: l.count + " live · ending",
       night: l.count + " live · late", asking: snap.asks.length + " asking", missed: snap.missed.length + " missed", locked: "locked",
@@ -556,6 +563,11 @@
   }
 
   function liveBody(main) {
+    if (snap.no_vault) {
+      main.append(h("div", { class: "tile empty stag" }, h("b", {}, "No vault on this machine yet."),
+        "Run broker init --identity FILE in a terminal to create one, or broker restore to bring a backup over."));
+      return;
+    }
     const rows = snap.grants;
     const live = rows.filter((g) => !g.changed);
     if (!rows.length) {
@@ -718,6 +730,13 @@
   }
 
   function vaultBody(main, listOnly) {
+    if (snap.no_vault) {
+      if (!listOnly) {
+        main.append(h("div", { class: "tile empty stag" }, h("b", {}, "No vault on this machine yet."),
+          "Run broker init --identity FILE in a terminal to create one, or broker restore to bring a backup over."));
+      }
+      return;
+    }
     const v = snap.vault;
     if (!listOnly) {
       main.append(h("div", { class: "vstats stag" },

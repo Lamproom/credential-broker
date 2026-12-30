@@ -68,7 +68,11 @@ func runDoctor() doctorReport {
 		return doctorReport{OK: false, Checks: checks}
 	}
 
-	if v, err := openVault(); err != nil {
+	noVault := false
+	if v, err := openVault(); isNoVault(err) {
+		noVault = true
+		add("vault", "info", fmt.Sprintf("no vault yet in %s (run broker init --identity FILE to set up)", p.Data))
+	} else if err != nil {
 		add("vault", "fail", err.Error())
 	} else if secrets, err := v.List(); err != nil {
 		add("vault", "fail", err.Error())
@@ -84,6 +88,8 @@ func runDoctor() doctorReport {
 
 	if _, err := os.Stat(p.ConfigFile()); err == nil {
 		add("config", "ok", p.ConfigFile())
+	} else if noVault {
+		add("config", "info", fmt.Sprintf("%s (created by broker init)", p.ConfigFile()))
 	} else {
 		add("config", "warn", fmt.Sprintf("missing %s", p.ConfigFile()))
 	}
