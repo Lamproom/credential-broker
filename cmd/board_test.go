@@ -145,7 +145,7 @@ func TestBoardActionsRunBroker(t *testing.T) {
 	want := []string{
 		"revoke A_TOKEN",
 		"revoke --all",
-		"request A_TOKEN B_TOKEN --for 1h30m --reason From Signal Box: extend by an hour",
+		"request A_TOKEN B_TOKEN --for 1h30m --exact --reason From Signal Box: extend by an hour",
 	}
 	if len(ran) != len(want) {
 		t.Fatalf("ran %q", ran)
@@ -236,30 +236,35 @@ func TestToggleAfterAPressOnTheBar(t *testing.T) {
 	if s.visible || s.hiddenAt.IsZero() {
 		t.Fatal("still visible")
 	}
-	if !s.swallowToggle() {
+	if s.swallowToggle("asks") {
+		t.Error("a click asking for another tab does not open it")
+	}
+	s = newServer()
+	s.closing(closing)
+	if !s.swallowToggle("") {
 		t.Error("the toggle of the same click opens the panel again")
 	}
-	if s.swallowToggle() {
+	if s.swallowToggle("") {
 		t.Error("a press counts twice")
 	}
 
 	s = newServer()
 	s.closing(closing)
 	s.barPress = time.Now().Add(-sameClick)
-	if s.swallowToggle() {
+	if s.swallowToggle("") {
 		t.Error("a later click does nothing")
 	}
 
 	s = newServer()
 	s.closing(boardAction{Type: "closing", Opening: 3})
-	if s.swallowToggle() {
+	if s.swallowToggle("") {
 		t.Error("a press on the desktop counts as the bar's")
 	}
 
 	s = newServer()
 	s.closing(closing)
 	s.toldAt = time.Now()
-	if s.swallowToggle() {
+	if s.swallowToggle("") {
 		t.Error("a press that opened another drawer counts")
 	}
 
@@ -267,7 +272,7 @@ func TestToggleAfterAPressOnTheBar(t *testing.T) {
 	s = newServer()
 	s.hide()
 	s.closing(closing)
-	if s.swallowToggle() {
+	if s.swallowToggle("") {
 		t.Error("the next click does nothing")
 	}
 
@@ -396,7 +401,12 @@ func TestCachedLogWindowAndBackfill(t *testing.T) {
 		t.Fatalf("bar window: %+v err=%v", got, err)
 	}
 
-	// Bar window with live OLD_GRANT backfills back to the 30h grant.
+	// Bar window with live OLD_GRANT backfills back to the 30h grant, once
+	// its line has had time to be written.
+	if got, _, err = cachedLog(file, now.Add(-24*time.Hour), []string{"OLD_GRANT"}, false); err != nil || len(got) != 1 {
+		t.Fatalf("a grant just seen read the whole log: %+v err=%v", got, err)
+	}
+	logCache.missingSince["OLD_GRANT"] = time.Now().Add(-grantLineWait)
 	got, _, err = cachedLog(file, now.Add(-24*time.Hour), []string{"OLD_GRANT"}, false)
 	if err != nil || len(got) != 2 || got[0].Names[0] != "OLD_GRANT" || got[1].Names[0] != "RECENT" {
 		t.Fatalf("bar backfill: %+v err=%v", got, err)
@@ -495,5 +505,106 @@ func TestBarAndBoardNoVault(t *testing.T) {
 	}
 	if s.Grants == nil || s.Asks == nil || s.Missed == nil || s.Bundles == nil || s.Register.Strip == nil || s.Register.Episodes == nil || s.Vault.Rows == nil {
 		t.Fatalf("no-vault board has nil slice: %+v", s)
+	}
+}
+
+// A typo in board.toml, or a grant approved on the phone while the screen
+// was locked, used to defeat on_screen_lock = "revoke".
+func TestLockWatch(t *testing.T) {
+	locked, revoked := false, 0
+	w := lockWatch{
+		locked: func([]string) bool { return locked },
+		revoke: func() error { revoked++; return nil },
+	}
+	now := time.Now()
+	step := func(live bool, want int, what string) {
+		t.Helper()
+		now = now.Add(time.Second)
+		if w.step(now, live); revoked != want {
+			t.Fatalf("%s: revoked %d times, want %d", what, revoked, want)
+		}
+	}
+	step(true, 0, "no settings read yet")
+	w.cfg = &board.LockConfig{OnScreenLock: "revoke"}
+	step(true, 0, "unlocked")
+	locked = true
+	step(true, 1, "locked")
+	step(false, 1, "nothing left")
+	step(true, 1, "granted while locked")
+	locked = false
+	step(true, 1, "unlocked again")
+	locked = true
+	step(true, 2, "locked again")
+}
+
+// A window whose page never loads used to hold every later click.
+func TestShowGivesUpOnAWindowThatNeverLoads(t *testing.T) {
+	t.Setenv("BAR_ANCHOR_RUNTIME_DIR", t.TempDir())
+	initVault(t)
+	fakeBoardWindow(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "broker-board"), []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	good := os.Getenv("PATH")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+good)
+	orig := loadTimeout
+	loadTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { loadTimeout = orig })
+	p, _ := paths.Resolve()
+	s := &boardServer{p: p, stderr: io.Discard}
+	if err := s.show(nil, ""); err == nil {
+		t.Fatal("show succeeded with no page")
+	}
+	loadTimeout = 5 * time.Second
+	t.Setenv("PATH", good)
+	if err := s.show(nil, ""); err != nil {
+		t.Fatalf("the next click: %v", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_ = s.childIn.Close()
+}
+
+// The server used to outlive its window for good, so an upgrade never
+// reached it. It waits for work in hand: a request takes minutes.
+func TestServerExitsOnceItsWindowLingeredOut(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the panel runs on Linux")
+	}
+	t.Setenv("BAR_ANCHOR_RUNTIME_DIR", t.TempDir())
+	initVault(t)
+	p, _ := paths.Resolve()
+	s := &boardServer{p: p, stderr: io.Discard}
+	ended := make(chan error, 1)
+	go func() { ended <- s.serve() }()
+	for i := 0; ; i++ {
+		if _, err := boardCall(p.BoardSocket(), boardRequest{Cmd: "ping"}); err == nil {
+			break
+		} else if i > 200 {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !s.begin() {
+		t.Fatal("no work taken")
+	}
+	s.mu.Lock()
+	s.child, s.childIn, s.hiddenAt = exec.Command("never-started"), &nopWriteCloser{}, time.Now().Add(-time.Hour)
+	s.mu.Unlock()
+	s.retire(time.Minute)
+	select {
+	case <-ended:
+		t.Fatal("exited with work in hand")
+	case <-time.After(100 * time.Millisecond):
+	}
+	s.done()
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still running")
 	}
 }

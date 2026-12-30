@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -56,6 +57,18 @@ type boardServer struct {
 	anchor   *board.Anchor
 	hiddenAt time.Time
 	lastSent []byte
+	// tab is the tab the page last said it shows.
+	tab string
+	// notice is a failure the human has yet to see: its action closed the
+	// panel. The next show says it.
+	notice string
+	// ln is the server's socket. work counts the requests and actions being
+	// carried out, and retired is set once the window lingered out: with no
+	// work left, the server then closes ln and exits, so the next click
+	// runs whatever version is installed by then.
+	ln      net.Listener
+	work    int
+	retired bool
 	// opening counts shows; the window sends back the one it speaks of.
 	opening int64
 	// lingerGen invalidates older linger timers on reopen or hide;
@@ -77,13 +90,14 @@ const sameClick = 600 * time.Millisecond
 // swallowToggle says whether a toggle of the closed panel is the second half
 // of a click on the bar that has already closed it: the press closed the
 // panel, and the bar then runs its command for the same click. A press that
-// opened another drawer was not for this one. Each press counts once.
-func (s *boardServer) swallowToggle() bool {
+// opened another drawer was not for this one, and a toggle that asks for
+// another tab opens on it. Each press counts once.
+func (s *boardServer) swallowToggle(tab string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	at := s.barPress
 	s.barPress = time.Time{}
-	return !at.IsZero() && time.Since(at) < sameClick && s.toldAt.Before(at)
+	return (tab == "" || tab == s.tab) && !at.IsZero() && time.Since(at) < sameClick && s.toldAt.Before(at)
 }
 
 // closing notes that the panel began to close by itself, ahead of its
@@ -138,13 +152,60 @@ func (s *boardServer) serve() error {
 	} else {
 		defer stop()
 	}
+	s.mu.Lock()
+	s.ln = ln
+	s.mu.Unlock()
 	for {
 		conn, err := ln.Accept()
-		if err != nil {
-			return err
+		if errors.Is(err, net.ErrClosed) {
+			return nil
 		}
-		go s.handle(conn)
+		if err != nil {
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+		if !s.begin() {
+			// Too late: the caller finds no server and starts a new one.
+			_ = conn.Close()
+			return nil
+		}
+		go func() {
+			defer s.done()
+			s.handle(conn)
+		}()
 	}
+}
+
+// begin counts a piece of work, unless the server is exiting.
+func (s *boardServer) begin() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.retired && s.ln == nil {
+		return false
+	}
+	s.work++
+	return true
+}
+
+func (s *boardServer) done() {
+	s.mu.Lock()
+	s.work--
+	s.mu.Unlock()
+	s.exitIfIdle()
+}
+
+// exitIfIdle ends serve once the window has lingered out and nothing is
+// being carried out.
+func (s *boardServer) exitIfIdle() {
+	s.mu.Lock()
+	ln := s.ln
+	if !s.retired || s.child != nil || s.work > 0 || ln == nil {
+		s.mu.Unlock()
+		return
+	}
+	s.ln = nil
+	s.mu.Unlock()
+	_ = ln.Close()
 }
 
 func (s *boardServer) handle(conn net.Conn) {
@@ -174,10 +235,16 @@ func (s *boardServer) handle(conn net.Conn) {
 		case "toggle":
 			s.mu.Lock()
 			vis := s.visible
+			other := vis && req.Tab != "" && req.Tab != s.tab
+			if other {
+				s.tab = req.Tab
+			}
 			s.mu.Unlock()
-			if vis {
+			if other {
+				s.send(map[string]string{"type": "tab", "tab": req.Tab})
+			} else if vis {
 				s.hide()
-			} else if s.swallowToggle() {
+			} else if s.swallowToggle(req.Tab) {
 				// The press that closed it was this click's.
 			} else if err := s.show(req.Anchor, req.Tab); err != nil {
 				reply = map[string]any{"ok": false, "error": err.Error()}
@@ -217,6 +284,9 @@ func (s *boardServer) send(msg any) {
 	}
 }
 
+// loadTimeout is how long the panel's page may take to load.
+var loadTimeout = 8 * time.Second
+
 // ensureWindow starts broker-board if it is not running, and waits for
 // its page to load.
 func (s *boardServer) ensureWindow() error {
@@ -224,8 +294,12 @@ func (s *boardServer) ensureWindow() error {
 	if s.child != nil {
 		ready := s.ready
 		s.mu.Unlock()
-		<-ready
-		return nil
+		select {
+		case <-ready:
+			return nil
+		case <-time.After(loadTimeout):
+			return errNotLoaded
+		}
 	}
 	path, err := boardWindowPath()
 	if err != nil {
@@ -259,8 +333,12 @@ func (s *boardServer) ensureWindow() error {
 		s.lingerTimer = nil
 	}
 	s.child, s.childIn, s.ready, s.lastSent, s.hiddenAt = cmd, in, ready, nil, time.Time{}
+	s.retired = false
 	s.mu.Unlock()
 	go s.readWindow(cmd, out, ready)
+	// The first snapshot reads the whole log: start on it while the page
+	// loads, so push finds it read.
+	go func() { _, _, _ = boardSnapshot(s.p) }()
 
 	cfg, _ := cachedBoardConfig(s.p.BoardConfig())
 	if cfg == nil {
@@ -270,23 +348,21 @@ func (s *boardServer) ensureWindow() error {
 	home, _ := os.UserHomeDir()
 	select {
 	case <-ready:
-	case <-time.After(8 * time.Second):
+	case <-time.After(loadTimeout):
+		// Let go of it, so the next click gets a new one.
+		_ = cmd.Process.Kill()
 		s.mu.Lock()
-		var gen int64
-		var needTimer bool
 		if s.child == cmd {
-			s.hiddenAt = time.Now()
-			gen, needTimer = s.beginHideLocked()
+			s.child, s.childIn = nil, nil
 		}
 		s.mu.Unlock()
-		if needTimer {
-			go s.scheduleLinger(gen)
-		}
-		return errors.New("the Signal Box window did not load")
+		return errNotLoaded
 	}
 	s.send(map[string]any{"type": "init", "theme": board.LoadTheme(board.DrawersCSS(home), s.p.BoardCSS()), "bar": cfg.Board.Namespace})
 	return nil
 }
+
+var errNotLoaded = errors.New("the Signal Box window did not load; see board.log")
 
 // readWindow handles what the panel's page says until the window exits.
 func (s *boardServer) readWindow(cmd *exec.Cmd, out io.Reader, ready chan struct{}) {
@@ -321,8 +397,17 @@ func (s *boardServer) readWindow(cmd *exec.Cmd, out io.Reader, ready chan struct
 			}
 		case "closing":
 			s.closing(m)
+		case "tab":
+			s.mu.Lock()
+			s.tab = m.Tab
+			s.mu.Unlock()
 		case "action":
-			go s.act(m)
+			if s.begin() {
+				go func() {
+					defer s.done()
+					s.act(m)
+				}()
+			}
 		case "log":
 			fmt.Fprintf(s.stderr, "board: %s\n", sc.Bytes())
 		}
@@ -402,6 +487,13 @@ func (s *boardServer) show(a *board.Anchor, tab string) error {
 		fmt.Fprintf(s.stderr, "board: show anchor %s\n", b)
 	}
 	s.send(map[string]any{"type": "show", "anchor": anchor, "tab": tab, "opening": opening})
+	s.mu.Lock()
+	notice := s.notice
+	s.notice = ""
+	s.mu.Unlock()
+	if notice != "" {
+		s.send(map[string]any{"type": "result", "ok": false, "text": notice, "hold": true})
+	}
 	// One drawer open at a time across the waybar apps: claim active
 	// synchronously under drawerMu (and active.lock), then notify off-thread.
 	dir := drawersDir()
@@ -462,8 +554,14 @@ func (s *boardServer) beginHideLocked() (gen int64, needTimer bool) {
 	return s.lingerGen, s.child != nil && !s.hiddenAt.IsZero()
 }
 
+// readLinger is how long the hidden panel stays: board.linger, else what
+// every drawer uses, with 0 for always.
 func (s *boardServer) readLinger() time.Duration {
-	linger := 10 * time.Minute
+	home, _ := os.UserHomeDir()
+	linger, ok := board.SuiteIdleExit(board.SuiteConfig(home))
+	if !ok {
+		linger = board.DefaultLinger
+	}
 	if s.p.Config != "" {
 		if cfg, err := cachedBoardConfig(s.p.BoardConfig()); err == nil && cfg.Board.Linger.D() > 0 {
 			linger = cfg.Board.Linger.D()
@@ -474,6 +572,9 @@ func (s *boardServer) readLinger() time.Duration {
 
 func (s *boardServer) scheduleLinger(gen int64) {
 	linger := s.readLinger()
+	if linger <= 0 {
+		return
+	}
 	s.mu.Lock()
 	if s.lingerGen != gen || s.visible || s.child == nil || s.hiddenAt.IsZero() {
 		s.mu.Unlock()
@@ -490,13 +591,13 @@ func (s *boardServer) push() {
 		s.send(map[string]any{"type": "error", "text": err.Error()})
 		return
 	}
-	// Now and the lamp's fraction change every second, and the page counts
-	// down on its own; compare without them, so the page only redraws when
-	// something it shows changed.
-	frac := snap.Lamp.Frac
-	snap.Now, snap.Lamp.Frac = time.Time{}, 0
+	// Now, and the lamp's fraction and tooltip, change every second. The
+	// page counts down on its own and never reads the tooltip; compare
+	// without them, so it only redraws when something it shows changed.
+	lamp := snap.Lamp
+	snap.Now, snap.Lamp.Frac, snap.Lamp.Tooltip = time.Time{}, 0, ""
 	b, _ := json.Marshal(snap)
-	snap.Lamp.Frac = frac
+	snap.Lamp = lamp
 	s.mu.Lock()
 	same := bytes.Equal(b, s.lastSent)
 	s.lastSent = b
@@ -565,12 +666,14 @@ func (s *boardServer) retireLocked() {
 	s.childIn = nil
 	s.child = nil
 	s.lastSent = nil
+	s.retired = true
 	s.mu.Unlock()
 	if childIn != nil {
 		_ = childIn.Close()
 	}
 	clearLogCache()
 	debug.FreeOSMemory()
+	s.exitIfIdle()
 }
 
 // boardAction is a message from the panel's page.
@@ -582,6 +685,7 @@ type boardAction struct {
 	For    int64    `json:"for"`
 	Reason string   `json:"reason"`
 	Keys   []string `json:"keys"`
+	Tab    string   `json:"tab"`
 	// Opening and Bar come with closing and hidden: which show the panel
 	// speaks of, and whether a press on the bar closed it.
 	Opening int64 `json:"opening"`
@@ -596,6 +700,9 @@ func (s *boardServer) act(m boardAction) {
 		s.send(map[string]any{"type": "result", "id": m.ID, "ok": ok, "text": text})
 		s.mu.Lock()
 		s.lastSent = nil
+		if !ok && !s.visible {
+			s.notice = text
+		}
 		s.mu.Unlock()
 		s.push()
 	}
@@ -629,16 +736,16 @@ func (s *boardServer) act(m boardAction) {
 		}
 		dur := shortDuration(time.Duration(m.For) * time.Second)
 		args := append([]string{"request"}, m.Names...)
-		args = append(args, "--for", dur)
+		args = append(args, "--for", dur, "--exact")
 		if m.Reason != "" {
 			args = append(args, "--reason", m.Reason)
 		}
-		_, err := runSelf(args...)
+		out, err := runSelf(args...)
 		if err != nil {
 			result(false, "Not granted: "+err.Error())
 			return
 		}
-		result(true, "Granted "+joinNames(m.Names)+" for "+dur)
+		result(true, grantedText(out, m.Names, dur))
 	case "dismiss":
 		if err := board.Dismiss(s.p.BoardDismissed(), m.Keys...); err != nil {
 			result(false, err.Error())
@@ -646,6 +753,23 @@ func (s *boardServer) act(m boardAction) {
 		}
 		result(true, "Dismissed")
 	}
+}
+
+// grantedText says what broker request granted, from its "granted NAME for
+// 1h (until ...)" lines: the human may have picked another duration in the
+// request window, and with no lines there was nothing to grant.
+func grantedText(out []byte, asked []string, dur string) string {
+	var names []string
+	for _, l := range bytes.Split(out, []byte("\n")) {
+		f := strings.Fields(string(l))
+		if len(f) >= 4 && f[0] == "granted" && f[2] == "for" {
+			names, dur = append(names, f[1]), f[3]
+		}
+	}
+	if len(names) == 0 {
+		return joinNames(asked) + " already granted for " + dur
+	}
+	return "Granted " + joinNames(names) + " for " + dur
 }
 
 func validName(n string) error {

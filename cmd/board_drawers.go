@@ -108,8 +108,13 @@ func listenDrawers(dir, name string, onHide func()) (func(), error) {
 	go func() {
 		for {
 			conn, err := ln.Accept()
-			if err != nil {
+			if errors.Is(err, net.ErrClosed) {
 				return
+			}
+			if err != nil {
+				// Such as being out of file descriptors for a moment.
+				time.Sleep(100 * time.Millisecond)
+				continue
 			}
 			go func() {
 				defer conn.Close()

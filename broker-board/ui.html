@@ -355,6 +355,7 @@
       p.classList.add("open");
       open = true;
       startCountdowns();
+      tellTab();
       syncScrim(true);
       setTimeout(() => p.focus(), 30);
     };
@@ -501,13 +502,13 @@
     report();
   }
 
-  function toast(text, err) {
+  function toast(text, err, ms) {
     const el = $("toast");
     el.textContent = text;
     el.classList.toggle("err", !!err);
     el.classList.add("show");
     clearTimeout(toast.t);
-    toast.t = setTimeout(() => el.classList.remove("show"), 2600);
+    toast.t = setTimeout(() => el.classList.remove("show"), ms || 2600);
   }
 
   function act(action, fields, closeFirst) {
@@ -775,20 +776,37 @@
     vault: [["/", "filter"], ["tab", "next tab"], ["esc", "close"]],
   };
 
+  // refresh redraws what changed, but never under a held mouse button: the
+  // click would land on an element that is gone, and do nothing.
+  let pressed = false, stale = false;
+  function refresh() {
+    if (!open) return;
+    if (pressed) { stale = true; return; }
+    render(false);
+  }
+  function released() {
+    if (!pressed) return;
+    // After the click this release makes.
+    setTimeout(() => { pressed = false; if (stale) { stale = false; refresh(); } }, 0);
+  }
+  window.addEventListener("pointerdown", () => { pressed = true; }, true);
+  for (const ev of ["pointerup", "pointercancel", "blur"]) window.addEventListener(ev, released, true);
+
   function render(fromTop) {
     if (!snap) return;
     lampChip();
     renderTabs();
     const main = $("body");
     const keepScroll = fromTop ? 0 : main.scrollTop;
-    const focusedFilter = document.activeElement && document.activeElement.id === "filter";
+    const old = document.activeElement && document.activeElement.id === "filter" ? document.activeElement : null;
+    const caret = old && [old.selectionStart, old.selectionEnd, old.selectionDirection];
     main.replaceChildren();
     ({ live: liveBody, asks: asksBody, register: registerBody, vault: vaultBody })[tab](main);
     main.scrollTop = keepScroll;
     const keys = FOOT[tab].slice();
     if (tab === "live" && snap.bundles.some((b) => b.key)) keys.splice(keys.length - 1, 0, [snap.bundles.filter((b) => b.key).map((b) => b.key).join("/"), "bundle"]);
     $("foot").replaceChildren(...keys.map(([k, l], n) => [n ? " · " : "", h("b", {}, k), " " + l]).flat());
-    if (focusedFilter) { const f = $("filter"); if (f) { f.focus(); f.setSelectionRange(f.value.length, f.value.length); } }
+    if (caret) { const f = $("filter"); if (f) { f.focus(); f.setSelectionRange(...caret); } }
   }
   // switchTab shows another tab in place. Only opening the panel plays
   // the rows in; a tab switch slides the new body in.
@@ -803,7 +821,11 @@
     void main.offsetWidth;
     main.classList.add(dir);
     report();
+    tellTab();
   }
+  // tellTab lets broker know which tab shows, so a click on the bar that
+  // asks for another one switches to it instead of closing the panel.
+  function tellTab() { post({ type: "tab", tab }); }
   function renderBodyOnly() {
     const main = $("body");
     main.querySelectorAll("[data-list]").forEach((el) => el.remove());
@@ -816,8 +838,11 @@
   // Countdowns move every second between snapshots while the panel is open.
   function startCountdowns() {
     if (countdownTimer !== null) return;
+    let secs = 0;
     countdownTimer = setInterval(() => {
       if (!open || !snap) return;
+      // "last 3m ago", the day strip and the ring's color age by themselves.
+      if (++secs % 60 === 0) refresh();
       document.querySelectorAll("[data-ring]").forEach((host) => {
         const g = snap.grants.find((x) => x.id === host.getAttribute("data-ring"));
         if (!g) return;
@@ -842,34 +867,41 @@
     if (!open) { e.preventDefault(); return; }
     if (!snap) return;
     const inFilter = e.target && e.target.id === "filter";
+    // The shared keyboard rules (bar-anchor's src/keys.rs): a chord is never
+    // a letter, a held letter acts once, and Shift alone, not Caps Lock,
+    // tells r from R.
+    const chord = e.ctrlKey || e.altKey || e.metaKey || ["Super", "Hyper", "OS"].some((m) => e.getModifierState(m));
+    if (chord) return;
+    const letter = e.key.length === 1;
+    const key = letter ? (e.shiftKey ? e.key.toUpperCase() : e.key.toLowerCase()) : e.key;
     if (e.key === "Escape") {
       if (inFilter && filterText) { filterText = ""; e.target.value = ""; renderBodyOnly(); return; }
       if (inFilter) { e.target.blur(); return; }
       hide(null, "escape"); return;
     }
-    if (inFilter) return;
     if (e.key === "Tab") {
       e.preventDefault();
       const i = TABS.indexOf(tab);
       switchTab(TABS[(i + (e.shiftKey ? TABS.length - 1 : 1)) % TABS.length]); return;
     }
+    if (inFilter || (letter && e.repeat)) return;
     if (/^[1-4]$/.test(e.key)) { switchTab(TABS[+e.key - 1]); return; }
     if (e.key === "/" && (tab === "register" || tab === "vault")) { e.preventDefault(); const f = $("filter"); if (f) f.focus(); return; }
     const rows = tab === "live" ? snap.grants : tab === "asks" ? snap.missed : [];
-    if ((e.key === "j" || e.key === "ArrowDown") && rows.length) { sel = Math.min(rows.length - 1, sel + 1); markSel(); e.preventDefault(); return; }
-    if ((e.key === "k" || e.key === "ArrowUp") && rows.length) { sel = Math.max(0, sel - 1); markSel(); e.preventDefault(); return; }
+    if ((key === "j" || e.key === "ArrowDown") && rows.length) { sel = Math.min(rows.length - 1, sel + 1); markSel(); e.preventDefault(); return; }
+    if ((key === "k" || e.key === "ArrowUp") && rows.length) { sel = Math.max(0, sel - 1); markSel(); e.preventDefault(); return; }
     if (tab === "live") {
       const g = snap.grants[sel];
-      if (e.key === "r" && g) { act("revoke", { names: g.names }); return; }
-      if (e.key === "R" && snap.grants.length) { act("revoke_all", {}); return; }
-      if (e.key === "e" && g && !g.changed) { extend(g); return; }
-      const b = snap.bundles.find((x) => x.key && x.key === e.key);
+      if (key === "r" && g) { act("revoke", { names: g.names }); return; }
+      if (key === "R" && snap.grants.length) { act("revoke_all", {}); return; }
+      if (key === "e" && g && !g.changed) { extend(g); return; }
+      const b = snap.bundles.find((x) => x.key && x.key === key);
       if (b) { grantBundle(b); return; }
     }
     if (tab === "asks") {
       const m = snap.missed[sel];
-      if (e.key === "g" && m) { request(m.names, parseDur(m.for) || 3600, "From Signal Box: a request missed at " + hhmm(m.ts)); return; }
-      if (e.key === "d" && m) { act("dismiss", { keys: [m.key] }); return; }
+      if (key === "g" && m) { request(m.names, parseDur(m.for) || 3600, "From Signal Box: a request missed at " + hhmm(m.ts)); return; }
+      if (key === "d" && m) { act("dismiss", { keys: [m.key] }); return; }
     }
   });
   $("backdrop").addEventListener("mousedown", () => hide(null, "click outside"));
@@ -924,7 +956,7 @@
         + `.sect,.vstats span,.vrow .tr{font-size:${s(10)};font-weight:700;}`
         + `.gnames{font-size:${s(13.5)};}`
         + `.vstats b{font-size:${s(17)};}`
-        + `.filter{min-height:${si(30)}px;padding:0 ${si(10)}px;}`;
+        + `.filter{min-height:${si(30)};padding:0 ${si(10)};}`;
     }
     $("theme").textContent = css;
     $("user").textContent = th.css || "";
@@ -944,7 +976,10 @@
         snap = m.snapshot;
         skew = Date.now() - t(snap.now);
         if (sel >= Math.max(1, (tab === "asks" ? snap.missed : snap.grants).length)) sel = 0;
-        if (open) render(false);
+        refresh();
+        break;
+      case "tab":
+        if (open && TABS.includes(m.tab)) switchTab(m.tab);
         break;
       case "show":
         show(m.anchor, m.tab, m.opening);
@@ -954,7 +989,7 @@
         break;
       case "result":
         delete pending[m.id];
-        toast(m.text, !m.ok);
+        toast(m.text, !m.ok, m.hold ? 9000 : 0);
         break;
       case "error":
         toast(m.text, true);

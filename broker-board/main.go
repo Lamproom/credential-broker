@@ -86,7 +86,14 @@ func onSignal() {
 // pump hands each message from broker to the page once it has loaded,
 // mapping the window first for show, and quits when broker goes away.
 func pump() {
-	<-ready
+	// broker gives up on a page that takes this long, too. Without this a
+	// window whose page never loads would never notice broker went away.
+	select {
+	case <-ready:
+	case <-time.After(30 * time.Second):
+		quitWindow()
+		return
+	}
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 64<<10), maxMessage)
 	for sc.Scan() {

@@ -105,6 +105,14 @@ static gboolean on_context_menu(WebKitWebView *v, WebKitContextMenu *m, WebKitHi
 	return TRUE;
 }
 
+// Without its page the window is an invisible sheet over the monitor that
+// takes every click. Quit: broker starts a new one on the next open.
+static void on_terminated(WebKitWebView *v, WebKitWebProcessTerminationReason why, gpointer data) {
+	g_printerr("broker-board: the page's process ended (reason %d)\n", (int)why);
+	gtk_widget_set_visible(win, FALSE);
+	g_main_loop_quit(loop);
+}
+
 void window_create(const char *html) {
 	g_set_prgname("broker-board");
 	gtk_init();
@@ -150,6 +158,7 @@ void window_create(const char *html) {
 
 	g_signal_connect(view, "decide-policy", G_CALLBACK(on_policy), NULL);
 	g_signal_connect(view, "context-menu", G_CALLBACK(on_context_menu), NULL);
+	g_signal_connect(view, "web-process-terminated", G_CALLBACK(on_terminated), NULL);
 	g_signal_connect(win, "close-request", G_CALLBACK(on_close), NULL);
 	g_signal_connect(win, "map", G_CALLBACK(on_map), NULL);
 
