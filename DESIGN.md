@@ -349,10 +349,14 @@ Pieces:
 - `broker bar` is waybar's custom module. Once a second it builds the
   snapshot and prints `{"text","class","alt","tooltip","percentage"}` when it
   changed (and at least once a minute). The parsed log is cached by size and
-  mtime. With `lock.on_screen_lock = "revoke"` it watches for a screen
+  mtime, and only its end is read, unless a live grant is older than that.
+  Grants it cannot read are an `error` lamp, never a quiet one. When its
+  binary is replaced by an upgrade it executes the new one in place. With `lock.on_screen_lock = "revoke"` it watches for a screen
   locker process (`lock.lockers`, layover-lock, hyprlock and other common lockers by default) and on the edge into
   locked runs `broker revoke --all` and writes `board-locked.json`, which
-  keeps the lamp at `locked` until the next grant.
+  keeps the lamp at `locked` until the next grant. The watch uses the last
+  settings it could read, and runs whatever else fails. A grant approved
+  while the screen is locked (on a phone) stays: the edge has passed.
 - `broker board` asks Hyprland where the click is (`j/cursorpos`,
   `j/monitors`, `j/layers` over its socket, never hyprctl) and sends a
   toggle with that `Anchor` to `board.sock`. If nothing answers, it starts
@@ -360,17 +364,23 @@ Pieces:
   waybar's control group, so restarting waybar as a service stops it. `--json` prints the snapshot and exits.
 - `broker board serve` listens on `board.sock` (JSON lines, one reply each:
   `ping`, `snapshot`, `toggle`, `show`, `hide`, `board_visible`). It runs `broker-board` on the
-  first open, keeps it loaded while hidden for `board.linger`, and while the
+  first open and keeps it loaded while hidden for `board.linger` (unset,
+  `idle_exit_secs` in bar-anchor's config.toml, else 10 minutes). Then both
+  exit, once nothing is being carried out, so an upgrade is live at the next
+  open. A toggle that names another tab than the one showing switches to it.
+  While the
   panel shows pushes a snapshot each second when it changed. The page's
   actions come back as JSON and are carried out by running this broker's own
   commands (`revoke NAME...`, `revoke --all`, `request NAME... --for D
   --reason "From Signal Box: ..."`), so they are checked and logged exactly
-  as if typed. A `request` closes the panel first, so the request window is
+  as if typed. Its requests are `--exact` (hidden): the human picked the
+  duration, so a grant that nearly lasts that long is extended all the same.
+  A failure after the panel closed shows at the next open. A `request` closes the panel first, so the request window is
   not under the overlay.
 - `broker-board` speaks JSON lines like broker-dialog: messages in on stdin
   (`init` with the drawers' font and the user's board.css, `snapshot`,
-  `show` with the anchor and tab, `hide`, `result`), replies on stdout
-  (`ready`, `closing`, `hidden`, `action`). It is a
+  `show` with the anchor and tab, `tab`, `hide`, `result`), replies on stdout
+  (`ready`, `tab`, `closing`, `hidden`, `action`). It is a
   transparent layer-shell surface on the overlay layer, anchored to all four
   edges with exclusive zone 0, so it covers the monitor less the bar; it maps
   on `show` on the monitor whose connector (DP-2) the anchor names. The page
@@ -419,10 +429,11 @@ of [bar-anchor](https://github.com/Lamproom/bar-anchor) 0.3.2 in Go):
   Hyprland reports no taps.
 
 Open requests: the approver writes `asks/<requester pid>.json` (names,
-duration, reason, directory, process chain, command, deadline) before it
+duration, reason, directory, process chain, command, deadline, its own pid) before it
 waits for the request lock, as `queued`, rewrites it once its window is up,
 and removes it when it returns. A reader drops files past their deadline or
-whose requester is gone, which covers a killed approver.
+whose approver is gone. The approver, not the requester: its window outlives
+a killed agent, and what it approves still lands.
 
 Missed requests are `request` entries with `request_timeout` in the last
 `asks.keep_missed`, the latest per set of names, unless every name was
@@ -517,6 +528,10 @@ their desktop instead.
   runtime keeps its memory private whatever its parent; it also sets
   `PT_DENY_ATTACH`. Being outside the agent's process group also keeps the window up
   if the agent's command is killed; the grant still lands.
+- The window wears the suite's palette and the drawers' font, sent to it
+  alone (not to phones) as `theme` ahead of the request. Any program of the
+  user can write that palette, so the page keeps its built-in colors unless
+  every kind of text stays readable on its background.
 - The approver checks `/proc/PID/exe` is broker before showing anything,
   and reads the requester's cwd and process chain from `/proc` itself (and
   which grants are changed from the vault and keyring), so

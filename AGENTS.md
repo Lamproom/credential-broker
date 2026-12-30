@@ -5,8 +5,8 @@ Notes for agents working in this repo.
 ## Platforms
 
 The suite targets Linux, Windows and macOS; `platforms` in
-`artwork/hero/suite.toml` lists where this app builds today, and CI and the
-pre-push hook hold it to that list.
+`artwork/hero/suite.toml` lists where this app builds today, and the pre-push
+hook holds it to that list (there is no CI).
 
 - Turn the hook on once per clone: `git config core.hooksPath .githooks`.
   Before a push it runs `go vet` with `GOOS` set for every platform listed.
@@ -21,13 +21,18 @@ pre-push hook hold it to that list.
 ## The installed copy
 
 This desk runs the released package, `lamproom-credential-broker-bin` from
-[Lamproom/pkgbuilds](https://github.com/Lamproom/pkgbuilds), in `/usr/bin`. After a
-release is published:
+[Lamproom/pkgbuilds](https://github.com/Lamproom/pkgbuilds), in `/usr/bin`.
+Tag with the release notes, then release, which tests, builds, publishes,
+updates pkgbuilds and installs here:
 
 ```sh
-gh workflow run update.yml -R Lamproom/pkgbuilds   # or wait up to two hours
-paru -Sy --pkgbuilds && paru -S lamproom-credential-broker-bin
+git tag -a vX.Y.Z
+scripts/release.sh vX.Y.Z
 ```
+
+`broker bar` moves to the new version by itself, and the panel's server
+exits once the panel has been hidden for a while. Never restart `broker
+grantd`: it holds the live grants.
 
 Never copy a build into `~/.local/bin`: a shell would find that one and the
 bar the other. Test a build from a directory of its own.

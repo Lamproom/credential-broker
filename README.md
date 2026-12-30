@@ -39,7 +39,7 @@ Prefer a terminal? `broker grant GITHUB_TOKEN DB_PASS --for 1h` does the same th
 
 There's no server, no daemon, and no account. Secrets are plain [age](https://age-encryption.org) files on disk, grants live in memory with a timeout (the kernel keyring on Linux, plus a small in-memory agent for sandboxes; that agent alone on macOS and Windows), and every read through broker lands in an audit log with the process tree that asked for it.
 
-You don't need a terminal to see what's going on either. [Signal Box](#signal-box) is an optional lamp for waybar: one glance says whether anything is granted and how long it has left, it turns amber while an agent is waiting on you, and a click opens a panel with every live grant, the requests you missed, what agents ran with each secret, and a key that revokes all of it.
+You don't need a terminal to see what's going on either. [Signal Box](#signal-box) is an optional lamp for your bar ([Gantry](https://github.com/Lamproom/gantry) or waybar): one glance says whether anything is granted and how long it has left, it turns amber while an agent is waiting on you, and a click opens a panel with every live grant, the requests you missed, what agents ran with each secret, and a key that revokes all of it.
 
 v1 was a client/server broker for teams, with users, scopes, and PGP challenges. v2 is a from-scratch rewrite for one person and the agents working on their machine. The full spec is in [DESIGN.md](./DESIGN.md).
 
@@ -504,9 +504,9 @@ Each `exec` that got its secrets is followed by an `exit` when the command finis
   <img src="./artwork/signal-box.png" width="760" alt="Two Signal Box panels. Live: seven secrets in three grants, each with a ring showing its time left (JIRA_API_TOKEN 12 minutes, CLOUDFLARE_API_TOKEN 41 minutes, a homelab bundle of five secrets 6 hours), who asked, where, their reason, a sparkline of runs, and Revoke and +1h buttons. Asks: claude waiting on SENTRY_AUTH_TOKEN with a countdown and its unverified reason, and a missed CLOUDFLARE_API_TOKEN request with Grant now and Dismiss.">
 </p>
 
-broker tells you everything, but only if you ask it in a terminal. After my first 18 days of real use the log said agents had asked 338 times and 97 of those asks timed out because nobody was looking, mostly at lunch and dinner. After a miss, the approval that finally came took a median of 2h 35m. Over the same stretch I revoked a grant three times, not because nothing needed revoking but because I never knew what was out. So I built **Signal Box**: a lamp in waybar and a panel that springs out of it.
+broker tells you everything, but only if you ask it in a terminal. After my first 18 days of real use the log said agents had asked 338 times and 97 of those asks timed out because nobody was looking, mostly at lunch and dinner. After a miss, the approval that finally came took a median of 2h 35m. Over the same stretch I revoked a grant three times, not because nothing needed revoking but because I never knew what was out. So I built **Signal Box**: a lamp in the bar and a panel that springs out of it.
 
-The lamp is one glyph. Gray means nothing is granted. A pie that drains means something is live, and the pie is the soonest grant's time left; the number beside it is how many secrets are live. A key means an agent is asking right now, or that an ask went unanswered and is waiting for you. The tooltip says the same thing in words. The module's CSS class is the lamp's state, so you can color it in waybar's own stylesheet:
+In [Gantry](https://github.com/Lamproom/gantry), the suite's own bar, the lamp shows up by itself once broker is installed. Its `instruments` style draws a ring that drains, with an amber center while an agent is asking. In waybar you add a module (below), and the lamp is one glyph. Gray means nothing is granted. A pie that drains means something is live, and the pie is the soonest grant's time left; the number beside it is how many secrets are live. A key means an agent is asking right now, or that an ask went unanswered and is waiting for you. The tooltip says the same thing in words. The lamp's class is its state, which Gantry colors for you and waybar's own stylesheet can:
 
 | Class | When |
 |---|---|
@@ -519,7 +519,7 @@ The lamp is one glyph. Gray means nothing is granted. A pie that drains means so
 | `missed` | A request timed out and you haven't granted or dismissed it. |
 | `locked` | The screen lock revoked everything (with `lock.on_screen_lock = "revoke"`). |
 
-Click it and the panel opens out of the icon, on whichever edge and monitor your bar is on. On Hyprland it asks the compositor where the click was. Elsewhere it opens centered. A click anywhere outside it closes it: on Hyprland 0.55 or newer that click, on any monitor, still lands where you aimed it, and your next key goes there. On other compositors it's spent on closing the panel. It has four tabs:
+Click it and the panel opens out of the icon, on whichever edge and monitor your bar is on. Gantry tells it where the click was, on any compositor. From waybar it asks Hyprland; on another compositor that has no answer, it opens centered. A click on the lamp that asks for another tab switches to it. A click anywhere outside it closes it: on Hyprland 0.55 or newer that click, on any monitor, still lands where you aimed it, and your next key goes there. On other compositors it's spent on closing the panel. It has four tabs:
 
 | Tab | What it answers |
 |---|---|
@@ -530,7 +530,7 @@ Click it and the panel opens out of the icon, on whichever edge and monitor your
 
 Taking access away is free: revoke needs no touch, and the panel does it on the spot. Anything that grants (Grant now, +1h, a bundle) goes through `broker request`, so the panel closes and the request window or your phone asks for the touch exactly as it would for an agent. The panel never holds a secret's value or the private tier key. It reads what broker already exposes without one: names, tiers and grant expiry, the audit log, and a small file each open request writes to `$XDG_RUNTIME_DIR/broker/asks/`.
 
-It needs `broker-board` beside `broker`, with GTK 4, WebKitGTK 6 and `gtk4-layer-shell`. Add the module to waybar:
+It needs `broker-board` beside `broker`, with GTK 4, WebKitGTK 6 and `gtk4-layer-shell`. Gantry needs nothing more. For waybar, add the module:
 
 ```jsonc
 "custom/broker": {
@@ -544,7 +544,7 @@ It needs `broker-board` beside `broker`, with GTK 4, WebKitGTK 6 and `gtk4-layer
 
 Use full paths (`~/.local/bin/broker` for a build from source): a waybar started by systemd usually doesn't have `~/.local/bin` on its `PATH`. The default glyphs are Nerd Font icons; set `bar.glyphs = "unicode"` if your bar font doesn't have them. `broker board --json` prints everything the panel shows, for scripts.
 
-The panel wears the look every [bar-anchor](https://github.com/Lamproom/bar-anchor) drawer shares (its colors, shapes and opening), and takes their font from `window.drawer` in `~/.config/bar-anchor/style.css`, so it matches Switchyard, Roundhouse and the rest rather than the bar. `~/.config/broker/board.css` goes on top of that. Everything else lives in `~/.config/broker/board.toml`, and an empty or missing file is a working setup:
+The panel wears the look every [bar-anchor](https://github.com/Lamproom/bar-anchor) drawer shares (its colors, shapes and opening), and takes their font and how see-through the panel is from `window.drawer` in `~/.config/bar-anchor/style.css`, so it matches Switchyard, Roundhouse and the rest rather than the bar. `~/.config/broker/board.css` goes on top of that. Everything else lives in `~/.config/broker/board.toml`, and an empty or missing file is a working setup:
 
 ```toml
 [bar]
@@ -553,13 +553,13 @@ count = true                 # the number of live secrets after the glyph
 
 [board]
 namespace = "waybar"         # the bar's layer-shell namespace, which tells the edge
-linger = "10m"               # how long the hidden panel stays loaded
+linger = "10m"               # how long the hidden panel stays loaded (default: idle_exit_secs in bar-anchor's config.toml, else 10m)
 
 [asks]
 keep_missed = "24h"
 
 [lock]
-on_screen_lock = "keep"      # keep | revoke: drop every grant when a locker starts
+on_screen_lock = "keep"      # keep | revoke: drop every grant when a locker starts (one approved after that stays)
 lockers = ["layover-lock", "hyprlock", "swaylock", "gtklock", "waylock", "i3lock", "slock"]  # the lockers watched for
 night_after = "01:00"        # the lamp goes amber if anything is live after this
 night_until = "06:00"
@@ -651,7 +651,7 @@ Grouped as in `broker --help`. Every command takes `--help` for the details.
 ```sh
 broker backup -o FILE                     # Write a passphrase-encrypted copy of the vault
               [--generate-passphrase] [--include-log]
-broker bar [--once]                       # Signal Box's lamp for waybar, one JSON line per change
+broker bar [--once]                       # Signal Box's lamp for Gantry or waybar, one JSON line per change
 broker board [--tab TAB] [--center]       # Open or close the Signal Box panel at the bar icon
              [--json]
 broker forget-copy DEST [NAME...]         # Stop listing a copy that exec --copy-to recorded
