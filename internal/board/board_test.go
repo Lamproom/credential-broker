@@ -1,6 +1,11 @@
 package board
 
 import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -170,6 +175,7 @@ func TestHandoffAndNiriAnchor(t *testing.T) {
 
 	t.Setenv("BAR_ANCHOR_JSON", raw)
 	t.Setenv("BAR_ANCHOR_RUNTIME_DIR", dir)
+	t.Setenv("ROADBED_SOCKET", "")
 	t.Setenv("NIRI_SOCKET", filepath.Join(dir, "missing.sock"))
 	t.Setenv("HYPRLAND_INSTANCE_SIGNATURE", "")
 	if got, ok := ResolveAnchor("waybar", false); !ok || got.Center || got.X != 1891 || got.Inset != 6 {
@@ -177,6 +183,248 @@ func TestHandoffAndNiriAnchor(t *testing.T) {
 	}
 	if got, ok := ResolveAnchor("waybar", true); !ok || !got.Center {
 		t.Fatalf("ResolveAnchor center: %+v ok=%v", got, ok)
+	}
+}
+
+func startFakeIPCServer(t *testing.T, prefix, sockName string, handle func(req string) string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("IPC sockets are Unix sockets")
+	}
+	dir, err := os.MkdirTemp("", prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, sockName)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				r := bufio.NewReader(c)
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+					var req string
+					if json.Unmarshal([]byte(strings.TrimSpace(line)), &req) != nil {
+						req = strings.TrimSpace(line)
+					}
+					resp := handle(req)
+					var compact bytes.Buffer
+					if json.Compact(&compact, []byte(resp)) == nil {
+						resp = compact.String()
+					}
+					_, _ = io.WriteString(c, resp+"\n")
+				}
+			}(conn)
+		}
+	}()
+	return sock
+}
+
+func TestRoadbedSocketPreference(t *testing.T) {
+	for in, want := range map[string]string{
+		"/run/user/1000/roadbed.wayland-1.42.sock": "wayland-1",
+		"/run/user/1000/niri.wayland-2.99.sock":    "wayland-2",
+		"/run/user/1000/roadbed.sock":              "",
+		"/run/user/1000/roadbed.x":                 "",
+		"/run/user/1000/other.wayland-1.42.sock":   "",
+		"":                                         "",
+	} {
+		if got := niriLikeDisplay(in); got != want {
+			t.Errorf("niriLikeDisplay(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	rb := anchorCandidate{kind: "roadbed", sock: "/run/roadbed.wayland-1.10.sock", display: "wayland-1"}
+	nr := anchorCandidate{kind: "niri", sock: "/run/niri.wayland-1.11.sock", display: "wayland-1"}
+	hy := anchorCandidate{kind: "hyprland", sock: "/run/hypr/.socket.sock", display: "wayland-2"}
+	orderedKinds := func(ours string, all ...anchorCandidate) string {
+		var out []string
+		for _, c := range orderAnchorCandidates(ours, all) {
+			out = append(out, c.kind)
+		}
+		return strings.Join(out, " ")
+	}
+	if got := orderedKinds("wayland-1", rb, nr, hy); got != "roadbed niri hyprland" {
+		t.Fatalf("same display order = %q", got)
+	}
+	if got := orderedKinds("/run/user/1000/wayland-2", rb, nr, hy); got != "hyprland roadbed niri" {
+		t.Fatalf("wayland-2 order = %q", got)
+	}
+	nrOther := anchorCandidate{kind: "niri", sock: "/run/niri.wayland-2.12.sock", display: "wayland-2"}
+	if got := orderedKinds("wayland-2", rb, nrOther); got != "niri roadbed" {
+		t.Fatalf("niri display tie-break = %q", got)
+	}
+
+	dir := t.TempDir()
+	rbSock := filepath.Join(dir, "roadbed.wayland-1.10.sock")
+	nrSock := filepath.Join(dir, "niri.wayland-1.11.sock")
+	if err := os.WriteFile(rbSock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nrSock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WAYLAND_DISPLAY", "wayland-1")
+	t.Setenv("ROADBED_SOCKET", rbSock)
+	t.Setenv("NIRI_SOCKET", nrSock)
+	t.Setenv("HYPRLAND_INSTANCE_SIGNATURE", "")
+	if got := roadbedSocket(); got != rbSock {
+		t.Fatalf("roadbedSocket() = %q, want %q", got, rbSock)
+	}
+	cands := anchorCandidates()
+	if len(cands) != 2 || cands[0].kind != "roadbed" || cands[0].sock != rbSock || cands[1].kind != "niri" {
+		t.Fatalf("anchorCandidates() = %+v", cands)
+	}
+	t.Setenv("ROADBED_SOCKET", filepath.Join(dir, "missing.sock"))
+	if got := roadbedSocket(); got != "" {
+		t.Fatalf("missing roadbedSocket() = %q", got)
+	}
+}
+
+func TestRoadbedAnchor(t *testing.T) {
+	outputs := `{"Ok":{"Outputs":{
+		"DP-3":{"name":"DP-3","logical":{"x":0,"y":0,"width":2560,"height":1440}},
+		"DP-2":{"name":"DP-2","logical":{"x":2560,"y":0,"width":2560,"height":1440}}
+	}}}`
+	infoV2 := `{"Ok":{"RoadbedInfo":{"version":"0.2.0","locked":false,"honors_activation":true,"cursor_x":4870.0,"cursor_y":1428.0}}}`
+	layersBottom := `{"Ok":{"RoadbedLayers":[
+		{"namespace":"gantry","output":"DP-3","layer":"top","x":0,"y":1396,"width":2560,"height":38,"pid":101},
+		{"namespace":"gantry","output":"DP-2","layer":"top","x":2560,"y":1396,"width":2560,"height":38,"pid":101}
+	]}}`
+
+	a, err := ComputeRoadbedAnchor([]byte(infoV2), []byte(outputs), []byte(layersBottom), "waybar", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Monitor != "DP-2" || a.Edge != "bottom" || a.X != 2310 || a.Y != 1428 || a.Width != 2560 || a.Height != 1440 || a.Reserved != ([4]float64{0, 0, 0, 44}) || a.Center {
+		t.Fatalf("DP-2 bottom floating gantry anchor: %+v", a)
+	}
+
+	layersFlush := `{"Ok":{"RoadbedLayers":[{"namespace":"gantry","output":"DP-2","layer":"top","x":2560,"y":1416,"width":2560,"height":24,"pid":null}]}}`
+	a, err = ComputeRoadbedAnchor([]byte(infoV2), []byte(outputs), []byte(layersFlush), "gantry", false)
+	if err != nil || a.Edge != "bottom" || a.Reserved != ([4]float64{0, 0, 0, 24}) {
+		t.Fatalf("DP-2 bottom flush: %+v err=%v", a, err)
+	}
+
+	layersTop := `{"Ok":{"RoadbedLayers":[{"namespace":"gantry","output":"DP-2","layer":"top","x":2560,"y":4,"width":2560,"height":32,"pid":101}]}}`
+	a, err = ComputeRoadbedAnchor([]byte(infoV2), []byte(outputs), []byte(layersTop), "waybar", false)
+	if err != nil || a.Edge != "top" || a.Reserved != ([4]float64{0, 36, 0, 0}) {
+		t.Fatalf("DP-2 top: %+v err=%v", a, err)
+	}
+
+	layersLeft := `{"Ok":{"RoadbedLayers":[{"namespace":"gantry","output":"DP-2","layer":"top","x":2560,"y":0,"width":40,"height":1440,"pid":101}]}}`
+	a, err = ComputeRoadbedAnchor([]byte(infoV2), []byte(outputs), []byte(layersLeft), "waybar", false)
+	if err != nil || a.Edge != "left" || a.Reserved != ([4]float64{40, 0, 0, 0}) {
+		t.Fatalf("DP-2 left: %+v err=%v", a, err)
+	}
+
+	layersRight := `{"Ok":{"RoadbedLayers":[{"namespace":"gantry","output":"DP-2","layer":"top","x":5080,"y":0,"width":40,"height":1440,"pid":101}]}}`
+	a, err = ComputeRoadbedAnchor([]byte(infoV2), []byte(outputs), []byte(layersRight), "waybar", false)
+	if err != nil || a.Edge != "right" || a.Reserved != ([4]float64{0, 0, 40, 0}) {
+		t.Fatalf("DP-2 right: %+v err=%v", a, err)
+	}
+
+	a, err = ComputeRoadbedAnchor([]byte(infoV2), []byte(outputs), []byte(layersBottom), "waybar", true)
+	if err != nil || a.Monitor != "DP-2" || !a.Center || a.X != 1280 || a.Y != 720 {
+		t.Fatalf("DP-2 center: %+v err=%v", a, err)
+	}
+
+	infoV1 := `{"Ok":{"RoadbedInfo":{"version":"0.1.0"}}}`
+	if _, err := ComputeRoadbedAnchor([]byte(infoV1), []byte(outputs), []byte(layersBottom), "waybar", false); err == nil {
+		t.Fatal("ComputeRoadbedAnchor accepted v0.1.0 RoadbedInfo without cursor coordinates")
+	}
+	if _, err := ComputeRoadbedAnchor([]byte(infoV2), []byte(outputs), []byte(`{"Err":"unknown request"}`), "waybar", false); err == nil {
+		t.Fatal("ComputeRoadbedAnchor accepted RoadbedLayers error")
+	}
+
+	t.Setenv("BAR_ANCHOR_JSON", "")
+	t.Setenv("BAR_ANCHOR_RUNTIME_DIR", t.TempDir())
+	t.Setenv("HYPRLAND_INSTANCE_SIGNATURE", "")
+	t.Setenv("WAYLAND_DISPLAY", "wayland-1")
+
+	rbV2Sock := startFakeIPCServer(t, "rbv2", "roadbed.wayland-1.100.sock", func(req string) string {
+		switch req {
+		case "RoadbedInfo":
+			return infoV2
+		case "RoadbedLayers":
+			return layersBottom
+		case "Outputs":
+			return outputs
+		case "FocusedOutput":
+			return `{"Ok":{"FocusedOutput":{"name":"DP-3","logical":{"width":2560,"height":1440}}}}`
+		default:
+			return `{"Err":"unexpected"}`
+		}
+	})
+	stockNiriSock := startFakeIPCServer(t, "niri", "niri.wayland-1.200.sock", func(req string) string {
+		if req == "FocusedOutput" {
+			return `{"Ok":{"FocusedOutput":{"name":"DP-3","logical":{"width":2560,"height":1440}}}}`
+		}
+		return `{"Err":"unexpected"}`
+	})
+
+	if got, ok := roadbedAnchor(rbV2Sock, false); !ok || got.Monitor != "DP-2" || got.Edge != "bottom" || got.X != 2310 || got.Center {
+		t.Fatalf("roadbedAnchor v0.2.0: %+v ok=%v", got, ok)
+	}
+	t.Setenv("ROADBED_SOCKET", rbV2Sock)
+	t.Setenv("NIRI_SOCKET", stockNiriSock)
+	if got, ok := ResolveAnchor("waybar", false); !ok || got.Monitor != "DP-2" || got.X != 2310 || got.Center {
+		t.Fatalf("ResolveAnchor preferred roadbed: %+v ok=%v", got, ok)
+	}
+
+	rbV1Sock := startFakeIPCServer(t, "rbv1", "roadbed.wayland-1.101.sock", func(req string) string {
+		switch req {
+		case "RoadbedInfo":
+			return infoV1
+		case "RoadbedLayers":
+			return layersBottom
+		case "Outputs":
+			return outputs
+		case "FocusedOutput":
+			return `{"Ok":{"FocusedOutput":{"name":"DP-3","logical":{"width":2560,"height":1440}}}}`
+		default:
+			return `{"Err":"unexpected"}`
+		}
+	})
+	if got, ok := roadbedAnchor(rbV1Sock, false); !ok || got.Monitor != "DP-3" || !got.Center {
+		t.Fatalf("roadbedAnchor v0.1.0 fallback: %+v ok=%v", got, ok)
+	}
+
+	rbNoLayersSock := startFakeIPCServer(t, "rbnol", "roadbed.wayland-1.102.sock", func(req string) string {
+		switch req {
+		case "RoadbedInfo":
+			return infoV2
+		case "RoadbedLayers":
+			return `{"Err":"unknown request"}`
+		case "Outputs":
+			return outputs
+		case "FocusedOutput":
+			return `{"Ok":{"FocusedOutput":{"name":"DP-3","logical":{"width":2560,"height":1440}}}}`
+		default:
+			return `{"Err":"unexpected"}`
+		}
+	})
+	if got, ok := roadbedAnchor(rbNoLayersSock, false); !ok || got.Monitor != "DP-3" || !got.Center {
+		t.Fatalf("roadbedAnchor missing RoadbedLayers fallback: %+v ok=%v", got, ok)
+	}
+
+	t.Setenv("ROADBED_SOCKET", "")
+	t.Setenv("NIRI_SOCKET", stockNiriSock)
+	if got, ok := ResolveAnchor("waybar", false); !ok || got.Monitor != "DP-3" || !got.Center {
+		t.Fatalf("ResolveAnchor stock niri: %+v ok=%v", got, ok)
 	}
 }
 

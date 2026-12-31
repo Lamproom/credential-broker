@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -96,6 +97,17 @@ func handoffAnchor(center bool) (Anchor, bool) {
 	return readHandoffFile(handoffClickPath(), time.Now(), handoffTTL, center)
 }
 
+func roadbedSocket() string {
+	sock := strings.TrimSpace(os.Getenv("ROADBED_SOCKET"))
+	if sock == "" {
+		return ""
+	}
+	if _, err := os.Stat(sock); err != nil {
+		return ""
+	}
+	return sock
+}
+
 func niriSocket() string {
 	sock := strings.TrimSpace(os.Getenv("NIRI_SOCKET"))
 	if sock == "" {
@@ -105,6 +117,97 @@ func niriSocket() string {
 		return ""
 	}
 	return sock
+}
+
+func waylandDisplayName(v string) string {
+	v = strings.TrimSpace(v)
+	if i := strings.LastIndexByte(v, '/'); i >= 0 {
+		v = v[i+1:]
+	}
+	return v
+}
+
+func niriLikeDisplay(sock string) string {
+	base := filepath.Base(sock)
+	rest, ok := strings.CutPrefix(base, "roadbed.")
+	if !ok {
+		rest, ok = strings.CutPrefix(base, "niri.")
+	}
+	if !ok {
+		return ""
+	}
+	rest, ok = strings.CutSuffix(rest, ".sock")
+	if !ok {
+		return ""
+	}
+	i := strings.LastIndexByte(rest, '.')
+	if i < 0 {
+		return ""
+	}
+	return rest[:i]
+}
+
+func hyprDisplay(sock string) string {
+	b, _ := os.ReadFile(filepath.Join(filepath.Dir(sock), "hyprland.lock"))
+	lines := strings.Split(string(b), "\n")
+	if len(lines) < 2 {
+		return ""
+	}
+	return strings.TrimSpace(lines[1])
+}
+
+type anchorCandidate struct {
+	kind      string
+	sock      string
+	display   string
+	elsewhere bool
+}
+
+func orderAnchorCandidates(ours string, all []anchorCandidate) []anchorCandidate {
+	ours = waylandDisplayName(ours)
+	out := make([]anchorCandidate, len(all))
+	copy(out, all)
+	for i := range out {
+		out[i].elsewhere = ours != "" && out[i].display != "" && out[i].display != ours
+	}
+	sort.SliceStable(out, func(i, j int) bool { return !out[i].elsewhere && out[j].elsewhere })
+	return out
+}
+
+func anchorCandidates() []anchorCandidate {
+	var all []anchorCandidate
+	if s := roadbedSocket(); s != "" {
+		all = append(all, anchorCandidate{kind: "roadbed", sock: s, display: niriLikeDisplay(s)})
+	}
+	if s := niriSocket(); s != "" {
+		all = append(all, anchorCandidate{kind: "niri", sock: s, display: niriLikeDisplay(s)})
+	}
+	if s := hyprSocket(); s != "" {
+		all = append(all, anchorCandidate{kind: "hyprland", sock: s, display: hyprDisplay(s)})
+	}
+	return orderAnchorCandidates(os.Getenv("WAYLAND_DISPLAY"), all)
+}
+
+func hasIPCErr(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	return trimmed != "" && trimmed != "null"
+}
+
+func matchesBarLayer(layerNS, ns string) bool {
+	if layerNS == ns {
+		return true
+	}
+	return (ns == "" || ns == "waybar") && layerNS == gantryBarNamespace
+}
+
+func clampFloat(v, lo, hi float64) float64 {
+	if v < lo {
+		v = lo
+	}
+	if v > hi {
+		v = hi
+	}
+	return v
 }
 
 func niriQuery(sock, req string) ([]byte, error) {
@@ -117,7 +220,11 @@ func niriQuery(sock, req string) ([]byte, error) {
 	if _, err := conn.Write([]byte(`"` + req + "\"\n")); err != nil {
 		return nil, err
 	}
-	return bufio.NewReader(io.LimitReader(conn, 1<<20)).ReadBytes('\n')
+	b, err := bufio.NewReader(io.LimitReader(conn, 1<<20)).ReadBytes('\n')
+	if err == io.EOF && len(b) > 0 {
+		return b, nil
+	}
+	return b, err
 }
 
 // ComputeNiriAnchor builds a centered anchor on the focused Niri output.
@@ -162,9 +269,196 @@ func ComputeNiriAnchor(focusedJSON []byte, center bool) (Anchor, error) {
 	}, nil
 }
 
-// NiriAnchor queries Niri's IPC socket for the focused output.
-func NiriAnchor(center bool) (Anchor, bool) {
-	sock := niriSocket()
+type roadbedLayer struct {
+	Namespace string  `json:"namespace"`
+	Output    string  `json:"output"`
+	Layer     string  `json:"layer"`
+	X         float64 `json:"x"`
+	Y         float64 `json:"y"`
+	Width     float64 `json:"width"`
+	Height    float64 `json:"height"`
+	PID       *int    `json:"pid"`
+}
+
+// ComputeRoadbedAnchor computes an anchor from Roadbed v0.2.0 RoadbedInfo,
+// Outputs, and RoadbedLayers IPC replies. Missing cursor coordinates (v0.1.0)
+// or a missing/error RoadbedLayers payload returns an error so callers fall
+// back cleanly to FocusedOutput.
+func ComputeRoadbedAnchor(infoJSON, outputsJSON, layersJSON []byte, ns string, center bool) (Anchor, error) {
+	var infoReply struct {
+		Ok *struct {
+			RoadbedInfo *struct {
+				Locked           *bool    `json:"locked"`
+				HonorsActivation *bool    `json:"honors_activation"`
+				CursorX          *float64 `json:"cursor_x"`
+				CursorY          *float64 `json:"cursor_y"`
+			} `json:"RoadbedInfo"`
+		} `json:"Ok"`
+		Err json.RawMessage `json:"Err"`
+	}
+	if err := json.Unmarshal(infoJSON, &infoReply); err != nil {
+		return Anchor{}, err
+	}
+	if hasIPCErr(infoReply.Err) {
+		return Anchor{}, errors.New("roadbed info: " + string(infoReply.Err))
+	}
+	if infoReply.Ok == nil || infoReply.Ok.RoadbedInfo == nil {
+		return Anchor{}, errors.New("missing RoadbedInfo")
+	}
+	info := infoReply.Ok.RoadbedInfo
+	if info.CursorX == nil || info.CursorY == nil {
+		return Anchor{}, errors.New("roadbed v0.1.0 missing cursor coordinates")
+	}
+
+	var layersReply struct {
+		Ok *struct {
+			RoadbedLayers *[]roadbedLayer `json:"RoadbedLayers"`
+		} `json:"Ok"`
+		Err json.RawMessage `json:"Err"`
+	}
+	if err := json.Unmarshal(layersJSON, &layersReply); err != nil {
+		return Anchor{}, err
+	}
+	if hasIPCErr(layersReply.Err) {
+		return Anchor{}, errors.New("roadbed layers: " + string(layersReply.Err))
+	}
+	if layersReply.Ok == nil || layersReply.Ok.RoadbedLayers == nil {
+		return Anchor{}, errors.New("missing RoadbedLayers")
+	}
+
+	var outReply struct {
+		Ok *struct {
+			Outputs map[string]struct {
+				Name    string `json:"name"`
+				Logical *struct {
+					X      float64 `json:"x"`
+					Y      float64 `json:"y"`
+					Width  float64 `json:"width"`
+					Height float64 `json:"height"`
+				} `json:"logical"`
+			} `json:"Outputs"`
+		} `json:"Ok"`
+		Err json.RawMessage `json:"Err"`
+	}
+	if err := json.Unmarshal(outputsJSON, &outReply); err != nil {
+		return Anchor{}, err
+	}
+	if hasIPCErr(outReply.Err) {
+		return Anchor{}, errors.New("roadbed outputs: " + string(outReply.Err))
+	}
+	if outReply.Ok == nil || outReply.Ok.Outputs == nil {
+		return Anchor{}, errors.New("missing Outputs")
+	}
+
+	keys := make([]string, 0, len(outReply.Ok.Outputs))
+	for k := range outReply.Ok.Outputs {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	cursorX, cursorY := *info.CursorX, *info.CursorY
+	var (
+		matchedName string
+		ox, oy      float64
+		w, h        float64
+		found       bool
+	)
+	for _, k := range keys {
+		out := outReply.Ok.Outputs[k]
+		if out.Logical == nil {
+			continue
+		}
+		lw, lh := out.Logical.Width, out.Logical.Height
+		if lw <= 0 || lh <= 0 {
+			continue
+		}
+		if cursorX >= out.Logical.X && cursorX < out.Logical.X+lw &&
+			cursorY >= out.Logical.Y && cursorY < out.Logical.Y+lh {
+			matchedName = out.Name
+			if matchedName == "" {
+				matchedName = k
+			}
+			ox, oy, w, h = out.Logical.X, out.Logical.Y, lw, lh
+			found = true
+			break
+		}
+	}
+	if !found {
+		return Anchor{}, errors.New("cursor outside all outputs")
+	}
+
+	cx, cy := w/2, h/2
+	if !center {
+		cx, cy = cursorX-ox, cursorY-oy
+	}
+
+	edge := ""
+	var reserved [4]float64
+	for _, l := range *layersReply.Ok.RoadbedLayers {
+		if l.Width <= 0 || l.Height <= 0 || !matchesBarLayer(l.Namespace, ns) {
+			continue
+		}
+		if l.Output != "" {
+			if l.Output != matchedName {
+				continue
+			}
+		} else {
+			midX, midY := l.X+l.Width/2, l.Y+l.Height/2
+			if !(midX >= ox && midX < ox+w && midY >= oy && midY < oy+h) {
+				continue
+			}
+		}
+		bx, by := l.X-ox, l.Y-oy
+		switch {
+		case l.Width >= l.Height && by+l.Height/2 < h/2:
+			edge = "top"
+			reserved = [4]float64{0, clampFloat(by+l.Height, l.Height, h), 0, 0}
+		case l.Width >= l.Height:
+			edge = "bottom"
+			reserved = [4]float64{0, 0, 0, clampFloat(h-by, l.Height, h)}
+		case bx+l.Width/2 < w/2:
+			edge = "left"
+			reserved = [4]float64{clampFloat(bx+l.Width, l.Width, w), 0, 0, 0}
+		default:
+			edge = "right"
+			reserved = [4]float64{0, 0, clampFloat(w-bx, l.Width, w), 0}
+		}
+	}
+	if edge == "" {
+		edge = "bottom"
+	}
+	return Anchor{
+		Monitor:  matchedName,
+		Edge:     edge,
+		X:        cx,
+		Y:        cy,
+		Width:    w,
+		Height:   h,
+		Reserved: reserved,
+		Center:   center,
+	}, nil
+}
+
+func roadbedAnchor(sock string, center bool) (Anchor, bool) {
+	return roadbedAnchorFor(sock, gantryBarNamespace, center)
+}
+
+func roadbedAnchorFor(sock, ns string, center bool) (Anchor, bool) {
+	if sock == "" {
+		return Anchor{}, false
+	}
+	info, errInfo := niriQuery(sock, "RoadbedInfo")
+	layers, errLayers := niriQuery(sock, "RoadbedLayers")
+	outputs, errOutputs := niriQuery(sock, "Outputs")
+	if errInfo == nil && errLayers == nil && errOutputs == nil {
+		if a, err := ComputeRoadbedAnchor(info, outputs, layers, ns, center); err == nil {
+			return a, true
+		}
+	}
+	return niriAnchor(sock, center)
+}
+
+func niriAnchor(sock string, center bool) (Anchor, bool) {
 	if sock == "" {
 		return Anchor{}, false
 	}
@@ -176,21 +470,42 @@ func NiriAnchor(center bool) (Anchor, bool) {
 	return a, err == nil
 }
 
+// NiriAnchor queries Niri's IPC socket for the focused output.
+func NiriAnchor(center bool) (Anchor, bool) {
+	return niriAnchor(niriSocket(), center)
+}
+
 // ResolveAnchor returns the anchor for opening Signal Box: bar-anchor click
-// handoff when not centered, then Niri focused output, then Hyprland. When
-// center is requested and no compositor answers, it returns a bare centered
-// anchor so any previously cached icon anchor is overridden.
+// handoff when not centered, then Roadbed (with cursor and bar layer lookup),
+// Niri focused output, or Hyprland ordered by WAYLAND_DISPLAY. When center is
+// requested and no compositor answers, it returns a bare centered anchor so
+// any previously cached icon anchor is overridden.
 func ResolveAnchor(ns string, center bool) (Anchor, bool) {
 	if !center {
 		if a, ok := handoffAnchor(false); ok {
 			return a, true
 		}
 	}
-	if a, ok := NiriAnchor(center); ok {
-		return a, true
-	}
-	if a, ok := HyprAnchor(ns, center); ok {
-		return a, true
+	failedRoadbed := map[string]bool{}
+	for _, c := range anchorCandidates() {
+		switch c.kind {
+		case "roadbed":
+			if a, ok := roadbedAnchorFor(c.sock, ns, center); ok {
+				return a, true
+			}
+			failedRoadbed[c.sock] = true
+		case "niri":
+			if failedRoadbed[c.sock] {
+				continue
+			}
+			if a, ok := niriAnchor(c.sock, center); ok {
+				return a, true
+			}
+		case "hyprland":
+			if a, ok := hyprAnchorAt(c.sock, ns, center); ok {
+				return a, true
+			}
+		}
 	}
 	if center {
 		return Anchor{Center: true}, true
@@ -231,11 +546,7 @@ func hyprQuery(sock, cmd string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(conn, 4<<20))
 }
 
-// HyprAnchor asks Hyprland where the cursor and the bar (layer namespace
-// ns) are. ok is false outside Hyprland. With center, the anchor only
-// names the monitor and the panel opens in its middle.
-func HyprAnchor(ns string, center bool) (Anchor, bool) {
-	sock := hyprSocket()
+func hyprAnchorAt(sock, ns string, center bool) (Anchor, bool) {
 	if sock == "" {
 		return Anchor{}, false
 	}
@@ -250,6 +561,13 @@ func HyprAnchor(ns string, center bool) (Anchor, bool) {
 	layers, _ = hyprQuery(sock, "j/layers")
 	a, err := ComputeAnchor(cursor, monitors, layers, ns, center)
 	return a, err == nil
+}
+
+// HyprAnchor asks Hyprland where the cursor and the bar (layer namespace
+// ns) are. ok is false outside Hyprland. With center, the anchor only
+// names the monitor and the panel opens in its middle.
+func HyprAnchor(ns string, center bool) (Anchor, bool) {
+	return hyprAnchorAt(hyprSocket(), ns, center)
 }
 
 type hyprMonitor struct {
