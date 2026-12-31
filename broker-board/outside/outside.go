@@ -9,15 +9,16 @@
 //
 //   - the window takes pointer input on the panel only, so a click anywhere
 //     else goes to whatever is there;
-//   - Hyprland reports that click (press.go) and the panel closes;
+//   - Hyprland or Roadbed reports that click (press.go) and the panel closes;
 //   - closing gives up the pointer and the keyboard at once, before the
 //     close animation, so the clicked window has both right away.
 //
-// Where the compositor can't report presses (sway, niri, Hyprland before
-// 0.55), or stops, the window keeps the monitor and the page closes on a
-// click outside the panel: that click is spent, but the keyboard is on
-// demand, so a click on another monitor takes it. With a touch screen
-// attached the window keeps its monitor too, since Hyprland reports no taps.
+// Where the compositor can't report presses (sway, stock niri, Roadbed
+// v0.1.0, Hyprland before 0.55), or stops, the window keeps the monitor and
+// the page closes on a click outside the panel: that click is spent, but the
+// keyboard is on demand, so a click on another monitor takes it. With a touch
+// screen attached the window keeps its monitor too, since Hyprland reports no
+// taps.
 //
 // One thing is stricter than bar-anchor: a key meant for the panel must not
 // reach broker's request window, which answers to keys. See keepKeyboard.
@@ -27,6 +28,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 )
 
@@ -88,22 +90,35 @@ type Drawer struct {
 	// ignored.
 	opening uint64
 	presses *presses
+	kind    string
 	rects   []Rect
 	bar     string
+}
+
+func defaultQuery(request string) ([]byte, error) {
+	c, ok := expectedCandidate()
+	if !ok || c.elsewhere {
+		return nil, errors.New("no matching compositor")
+	}
+	if strings.HasPrefix(request, "j/") {
+		// An outer Hyprland knows nothing of the windows here.
+		if c.name != hyprland {
+			return nil, errors.New("not under Hyprland")
+		}
+		return query(c.socket, request)
+	}
+	if c.name != roadbed {
+		return nil, errors.New("not under Roadbed")
+	}
+	return roadbedQuery(c.socket, request)
 }
 
 // New makes the Drawer for a window whose layer-shell namespace is name.
 func New(win Window, name string, onOutside func(bar bool)) *Drawer {
 	return &Drawer{
 		win: win, name: name, onOutside: onOutside, bar: "waybar",
-		watch: watch, expects: expectsHyprland,
-		query: func(request string) ([]byte, error) {
-			// An outer Hyprland knows nothing of the windows here.
-			if !expectsHyprland() {
-				return nil, errors.New("not under Hyprland")
-			}
-			return query(hyprSocket(), request)
-		},
+		watch: watch, expects: expectsPresses,
+		query: defaultQuery,
 	}
 }
 
@@ -127,6 +142,7 @@ func (d *Drawer) Opened() {
 	}
 	d.open = true
 	d.opening++
+	d.kind = ""
 	d.rects = nil
 	if d.expects() {
 		d.win.SetKeyboard(Exclusive)
@@ -152,6 +168,7 @@ func (d *Drawer) Opened() {
 			d.fallBack()
 		default:
 			d.presses = p
+			d.kind = p.kind
 			d.apply()
 		}
 	}()
@@ -178,9 +195,9 @@ func (d *Drawer) Closing() bool {
 		return false
 	}
 	d.close()
-	id := d.opening
+	id, kind := d.opening, d.kind
 	go func() {
-		if d.keepsKeyboard(nil) {
+		if d.keepsKeyboard(kind, nil) {
 			return
 		}
 		d.mu.Lock()
@@ -244,7 +261,7 @@ func (d *Drawer) apply() {
 	}
 }
 
-// event handles what Hyprland reports, on the watch's goroutine.
+// event handles what the compositor reports, on the watch's goroutine.
 func (d *Drawer) event(id uint64, e event) {
 	if e.lost {
 		d.mu.Lock()
@@ -254,14 +271,36 @@ func (d *Drawer) event(id uint64, e event) {
 		}
 		return
 	}
-	// Without the layers a press on the panel looks like one outside.
-	b, err := d.query("j/layers")
-	if err != nil {
-		return
-	}
-	layers, err := parseLayers(b)
-	if err != nil {
-		return
+	var (
+		b      []byte
+		err    error
+		layers []layer
+		kind   = hyprland
+	)
+	if e.roadbed {
+		kind = roadbed
+		b, err = d.query("RoadbedLayers")
+		if err == nil {
+			layers, err = parseRoadbedLayers(b)
+		}
+		if err != nil {
+			d.mu.Lock()
+			if d.current(id) {
+				d.fallBack()
+			}
+			d.mu.Unlock()
+			return
+		}
+	} else {
+		// Without the layers a press on the panel looks like one outside.
+		b, err = d.query("j/layers")
+		if err != nil {
+			return
+		}
+		layers, err = parseLayers(b)
+		if err != nil {
+			return
+		}
 	}
 	d.mu.Lock()
 	s := seen{layers: layers, name: d.name, pid: os.Getpid(), rects: d.rects, bar: d.bar, keepsMonitor: d.win.HasTouch()}
@@ -274,7 +313,7 @@ func (d *Drawer) event(id uint64, e event) {
 	if inside {
 		return
 	}
-	keep := d.keepsKeyboard(&e.press)
+	keep := d.keepsKeyboard(kind, &e.press)
 	d.mu.Lock()
 	if !d.current(id) {
 		d.mu.Unlock()
@@ -288,21 +327,82 @@ func (d *Drawer) event(id uint64, e event) {
 	d.onOutside(bar)
 }
 
-// keepsKeyboard asks Hyprland whether to keep the keyboard until the window
-// unmaps. When it can't tell (no Hyprland, no answer), it does.
-func (d *Drawer) keepsKeyboard(p *Press) bool {
+// keepsKeyboard asks the compositor whether to keep the keyboard until the
+// window unmaps. When it can't tell (no compositor, no answer), it does.
+func (d *Drawer) keepsKeyboard(kind string, p *Press) bool {
+	switch kind {
+	case roadbed:
+		return d.keepsRoadbedKeyboard(p)
+	case hyprland:
+		return d.keepsHyprlandKeyboard(p)
+	default:
+		if keep, ok := d.tryKeepsHyprlandKeyboard(p); ok {
+			return keep
+		}
+		if c, ok := expectedCandidate(); ok && c.name == roadbed {
+			return d.keepsRoadbedKeyboard(p)
+		}
+		return true
+	}
+}
+
+func (d *Drawer) keepsHyprlandKeyboard(p *Press) bool {
+	keep, ok := d.tryKeepsHyprlandKeyboard(p)
+	if !ok {
+		return true
+	}
+	return keep
+}
+
+func (d *Drawer) tryKeepsHyprlandKeyboard(p *Press) (bool, bool) {
 	b, err := d.query("j/clients")
 	if err != nil {
-		return true
+		return false, false
 	}
 	var clients []client
 	if json.Unmarshal(b, &clients) != nil {
-		return true
+		return false, false
 	}
 	var active client
 	if p != nil {
 		if b, err := d.query("j/activewindow"); err == nil {
 			_ = json.Unmarshal(b, &active)
+		}
+	}
+	return keepKeyboard(clients, active, p), true
+}
+
+func (d *Drawer) keepsRoadbedKeyboard(p *Press) bool {
+	b, err := d.query("RoadbedWindowRects")
+	if err != nil {
+		return true
+	}
+	clients, err := parseRoadbedWindows(b)
+	if err != nil {
+		return true
+	}
+	hasRequest := false
+	for _, c := range clients {
+		if c.Mapped && c.request() {
+			hasRequest = true
+			break
+		}
+	}
+	if !hasRequest {
+		return false
+	}
+	if p == nil {
+		return true
+	}
+	var active client
+	if fb, err := d.query("FocusedWindow"); err == nil {
+		if id, ok := parseRoadbedFocusedID(fb); ok {
+			for _, c := range clients {
+				if c.Address == id {
+					active = c
+					break
+				}
+			}
 		}
 	}
 	return keepKeyboard(clients, active, p)

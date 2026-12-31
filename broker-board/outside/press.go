@@ -2,6 +2,7 @@ package outside
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -15,31 +16,47 @@ import (
 
 // Mouse presses anywhere on screen, without taking them: bar-anchor's press
 // module (github.com/Lamproom/bar-anchor, v0.3.2) in Go, with the same
-// names in Hyprland. While the panel is open the mouse buttons are bound to
-// a non-consuming event, which comes back on Hyprland's event socket. sway
-// and niri have no such event.
+// names in Hyprland. While the panel is open, Hyprland binds mouse buttons to
+// a non-consuming event on its event socket, and Roadbed streams
+// RoadbedPointerPress events on EventStream. sway and stock niri have no such
+// event.
 
-// Press is one press, in Hyprland's layout coordinates.
+// Press is one press, in compositor layout coordinates.
 type Press struct{ X, Y float64 }
 
 // event is a press, or, with lost, that no more will be reported: the event
 // socket closed, or the binds could not be made again after a reload.
 type event struct {
-	press Press
-	lost  bool
+	press   Press
+	lost    bool
+	roadbed bool
 }
 
-// presses is one opening's watch. Closing it removes the binds.
+// presses is one opening's watch. Closing it removes Hyprland binds or closes
+// the Roadbed event stream.
 type presses struct {
+	kind   string
 	binds  *binds
 	events net.Conn
+	closed atomic.Bool
+	isLost atomic.Bool
 }
 
-// close starts removing the binds, without waiting: the compositor may be
-// busy, and closing the panel must not wait for it. settle does.
+// close stops the watch. For Hyprland it starts removing the binds without
+// waiting (settle does); for Roadbed it only closes the event stream.
 func (p *presses) close() {
-	p.binds.closed.Store(true)
-	p.events.Close()
+	if p.closed.Swap(true) {
+		return
+	}
+	if p.binds != nil {
+		p.binds.closed.Store(true)
+	}
+	if p.events != nil {
+		p.events.Close()
+	}
+	if p.binds == nil {
+		return
+	}
 	done := busy()
 	go func() {
 		defer done()
@@ -48,7 +65,9 @@ func (p *presses) close() {
 }
 
 // lost says whether the reports have stopped on their own.
-func (p *presses) lost() bool { return p.binds.lost.Load() }
+func (p *presses) lost() bool {
+	return p.isLost.Load() || (p.binds != nil && p.binds.lost.Load())
+}
 
 // working counts bind work under way in this process, so that an exit can
 // wait for it.
@@ -139,10 +158,87 @@ func (b *binds) unbind() {
 // watch starts reporting every mouse press to onEvent, on one goroutine,
 // until the result is closed. nil when the compositor can't report presses.
 func watch(name string, onEvent func(event)) *presses {
-	if compositor() != hyprland {
+	c, ok := activeCandidate()
+	if !ok {
 		return nil
 	}
-	return watchAt(hyprSocket(), scoped(name, os.Getenv("BAR_ANCHOR_RUNTIME_DIR")), onEvent)
+	switch c.name {
+	case hyprland:
+		return watchAt(c.socket, scoped(name, os.Getenv("BAR_ANCHOR_RUNTIME_DIR")), onEvent)
+	case roadbed:
+		return watchRoadbed(c.socket, onEvent)
+	default:
+		return nil
+	}
+}
+
+func watchRoadbed(socket string, onEvent func(event)) *presses {
+	if socket == "" {
+		return nil
+	}
+	// Roadbed v0.1.0 supports EventStream without RoadbedLayers or
+	// RoadbedPointerPress; fall back cleanly when RoadbedLayers fails.
+	if _, err := roadbedLayersAt(socket); err != nil {
+		return nil
+	}
+	return watchRoadbedAt(socket, onEvent)
+}
+
+func watchRoadbedAt(socket string, onEvent func(event)) *presses {
+	if socket == "" {
+		return nil
+	}
+	conn, err := net.DialTimeout("unix", socket, timeout)
+	if err != nil {
+		return nil
+	}
+	_ = conn.SetWriteDeadline(time.Now().Add(timeout))
+	if _, err := conn.Write([]byte("\"EventStream\"\n")); err != nil {
+		conn.Close()
+		return nil
+	}
+	_ = conn.SetWriteDeadline(time.Time{})
+	p := &presses{kind: roadbed, events: conn}
+	go func() {
+		defer conn.Close()
+		sc := bufio.NewScanner(conn)
+		sc.Buffer(make([]byte, 4096), 4<<20)
+		for !p.closed.Load() && sc.Scan() {
+			press, isPress, isErr := parseRoadbedEvent(sc.Bytes())
+			if isErr {
+				break
+			}
+			if isPress {
+				onEvent(event{press: press, roadbed: true})
+			}
+		}
+		if !p.closed.Load() {
+			p.isLost.Store(true)
+			onEvent(event{lost: true, roadbed: true})
+		}
+	}()
+	return p
+}
+
+func parseRoadbedEvent(line []byte) (press Press, isPress, isErr bool) {
+	var msg struct {
+		Err                 json.RawMessage `json:"Err"`
+		RoadbedPointerPress *struct {
+			X      float64 `json:"x"`
+			Y      float64 `json:"y"`
+			Button uint32  `json:"button"`
+		} `json:"RoadbedPointerPress"`
+	}
+	if json.Unmarshal(line, &msg) != nil {
+		return Press{}, false, false
+	}
+	if hasIPCErr(msg.Err) {
+		return Press{}, false, true
+	}
+	if msg.RoadbedPointerPress != nil {
+		return Press{X: msg.RoadbedPointerPress.X, Y: msg.RoadbedPointerPress.Y}, true, false
+	}
+	return Press{}, false, false
 }
 
 // bindCount is in every id: a panel that closes and opens again can have
@@ -180,7 +276,7 @@ func watchAt(socket, name string, onEvent func(event)) *presses {
 			onEvent(event{lost: true})
 		}
 	}()
-	return &presses{binds: b, events: conn}
+	return &presses{kind: hyprland, binds: b, events: conn}
 }
 
 // scoped is the name binds and press events go by: the panel's, safe to put

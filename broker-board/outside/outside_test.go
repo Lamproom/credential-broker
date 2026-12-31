@@ -335,3 +335,125 @@ func (r *rig) binds() []string {
 	}
 	return out
 }
+
+type roadbedRig struct {
+	*Drawer
+	win  *fakeWindow
+	f    *fakeRoadbed
+	outs chan bool
+
+	mu         sync.Mutex
+	layersResp string
+	rectsResp  string
+	focusResp  string
+}
+
+func newRoadbedRig(t *testing.T) *roadbedRig {
+	t.Helper()
+	r := &roadbedRig{
+		win:  &fakeWindow{},
+		outs: make(chan bool, 8),
+		layersResp: fmt.Sprintf(`{"Ok":{"RoadbedLayers":[`+
+			`{"namespace":"gantry","output":"DP-3","layer":"top","x":0,"y":1396,"width":2560,"height":38,"pid":2},`+
+			`{"namespace":"gantry","output":"DP-2","layer":"top","x":2560,"y":1396,"width":2560,"height":38,"pid":2},`+
+			`{"namespace":"drawer","output":"DP-2","layer":"overlay","x":2560,"y":0,"width":2560,"height":1396,"pid":%d}`+
+			`]}}`, os.Getpid()),
+		rectsResp: `{"Ok":{"RoadbedWindowRects":[]}}`,
+		focusResp: `{"Ok":{"FocusedWindow":null}}`,
+	}
+	r.f = newFakeRoadbed(t, func(req string) string {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		switch req {
+		case "RoadbedLayers":
+			return r.layersResp
+		case "RoadbedWindowRects":
+			return r.rectsResp
+		case "FocusedWindow":
+			return r.focusResp
+		default:
+			return `{"Err":"unexpected"}`
+		}
+	})
+	r.Drawer = New(r.win, "drawer", func(bar bool) { r.outs <- bar })
+	r.SetBar("gantry")
+	r.expects = func() bool { return true }
+	r.watch = func(_ string, f func(event)) *presses { return watchRoadbed(r.f.sock, f) }
+	r.Drawer.query = func(req string) ([]byte, error) { return roadbedQuery(r.f.sock, req) }
+	return r
+}
+
+func TestRoadbedOpenPressCloseAndBarVerdict(t *testing.T) {
+	r := newRoadbedRig(t)
+	r.Opened()
+	r.win.is(t, Everywhere, Exclusive)
+	ev := r.f.conn()
+	t.Cleanup(func() { ev.Close() })
+	r.Placed([]Rect{{100, 100, 400, 500}})
+	r.win.is(t, Panel, Exclusive)
+
+	// Press inside panel on DP-2 is ignored; press on DP-3 closes with bar=false.
+	fmt.Fprint(ev, "{\"RoadbedPointerPress\":{\"x\":2760,\"y\":200,\"button\":272}}\n")
+	fmt.Fprint(ev, "{\"RoadbedPointerPress\":{\"x\":500,\"y\":500,\"button\":272}}\n")
+	if bar := <-r.outs; bar {
+		t.Error("press on DP-3 desktop reported as bar")
+	}
+	r.win.is(t, Nowhere, NoKeyboard)
+
+	// Press on DP-3 gantry bar closes with bar=true.
+	r.Opened()
+	ev2 := r.f.conn()
+	t.Cleanup(func() { ev2.Close() })
+	r.Placed([]Rect{{100, 100, 400, 500}})
+	r.win.is(t, Panel, Exclusive)
+	fmt.Fprint(ev2, "{\"RoadbedPointerPress\":{\"x\":500,\"y\":1410,\"button\":272}}\n")
+	if bar := <-r.outs; !bar {
+		t.Error("press on DP-3 gantry bar not reported as bar")
+	}
+	r.win.is(t, Nowhere, NoKeyboard)
+
+	// An open broker request window keeps keyboard exclusive on a bar press.
+	r.mu.Lock()
+	r.rectsResp = `{"Ok":{"RoadbedWindowRects":[{"window_id":7,"app_id":"broker","title":"broker request","output":"DP-3","x":300,"y":200,"width":470,"height":560,"floating":true,"redaction":"none"}]}}`
+	r.mu.Unlock()
+	r.Opened()
+	ev3 := r.f.conn()
+	t.Cleanup(func() { ev3.Close() })
+	r.Placed([]Rect{{100, 100, 400, 500}})
+	r.win.is(t, Panel, Exclusive)
+	fmt.Fprint(ev3, "{\"RoadbedPointerPress\":{\"x\":500,\"y\":1410,\"button\":272}}\n")
+	if bar := <-r.outs; !bar {
+		t.Error("press on DP-3 gantry bar not reported as bar")
+	}
+	r.win.is(t, Nowhere, Exclusive)
+}
+
+func TestRoadbedLayersFailureFallsBack(t *testing.T) {
+	r := newRoadbedRig(t)
+	r.mu.Lock()
+	r.layersResp = `{"Err":"unknown request"}`
+	r.mu.Unlock()
+	r.Opened()
+	r.win.is(t, Everywhere, OnDemand)
+	r.Placed([]Rect{{100, 100, 400, 500}})
+	r.win.is(t, Everywhere, OnDemand)
+	r.Closing()
+
+	r2 := newRoadbedRig(t)
+	r2.Opened()
+	ev := r2.f.conn()
+	t.Cleanup(func() { ev.Close() })
+	r2.Placed([]Rect{{100, 100, 400, 500}})
+	r2.win.is(t, Panel, Exclusive)
+
+	r2.mu.Lock()
+	r2.layersResp = `{"Err":"layers unavailable"}`
+	r2.mu.Unlock()
+	fmt.Fprint(ev, "{\"RoadbedPointerPress\":{\"x\":500,\"y\":500,\"button\":272}}\n")
+	r2.win.is(t, Everywhere, OnDemand)
+	select {
+	case bar := <-r2.outs:
+		t.Fatalf("unexpected outside callback (bar=%v) after RoadbedLayers failure", bar)
+	case <-time.After(100 * time.Millisecond):
+	}
+}

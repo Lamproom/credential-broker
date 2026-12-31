@@ -1,6 +1,8 @@
 package outside
 
 import (
+	"bufio"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -103,6 +105,50 @@ func TestOrderCompositors(t *testing.T) {
 		if d := niriDisplay(s); d != "" {
 			t.Errorf("%q: niri display %q", s, d)
 		}
+	}
+	if d := roadbedDisplay("/run/roadbed.wayland-2.123.sock"); d != "wayland-2" {
+		t.Errorf("roadbed display %q", d)
+	}
+	if d := roadbedDisplay("/run/niri.wayland-3.456.sock"); d != "wayland-3" {
+		t.Errorf("roadbed compat display %q", d)
+	}
+	for _, s := range []string{"", "/run/roadbed.sock", "/run/roadbed.x", "/run/other.wayland-2.1.sock"} {
+		if d := roadbedDisplay(s); d != "" {
+			t.Errorf("%q: roadbed display %q", s, d)
+		}
+	}
+	rb := candidate{name: roadbed, display: "wayland-2"}
+	nr := candidate{name: niri, display: "wayland-2"}
+	if got := names("wayland-2", rb, nr, hypr); got != "roadbed niri Hyprland" {
+		t.Errorf("roadbed ordering = %q", got)
+	}
+	if got := names("wayland-1", rb, nr, hypr); got != "Hyprland roadbed niri" {
+		t.Errorf("wayland-1 ordering = %q", got)
+	}
+
+	dir := t.TempDir()
+	rbSock := filepath.Join(dir, "roadbed.wayland-2.10.sock")
+	nrSock := filepath.Join(dir, "niri.wayland-2.11.sock")
+	if err := os.WriteFile(rbSock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nrSock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HYPRLAND_INSTANCE_SIGNATURE", "")
+	t.Setenv("SWAYSOCK", "")
+	t.Setenv("WAYLAND_DISPLAY", "wayland-2")
+	t.Setenv("ROADBED_SOCKET", rbSock)
+	t.Setenv("NIRI_SOCKET", nrSock)
+	if !expectsPresses() {
+		t.Error("expectsPresses() = false for roadbed")
+	}
+	if cands := candidates(); len(cands) != 2 || cands[0].name != roadbed || cands[1].name != niri {
+		t.Fatalf("candidates() = %+v", cands)
+	}
+	t.Setenv("ROADBED_SOCKET", "")
+	if expectsPresses() {
+		t.Error("expectsPresses() = true for stock niri")
 	}
 }
 
@@ -363,5 +409,136 @@ func TestParseLayers(t *testing.T) {
 	}
 	if _, err := parseLayers([]byte("unknown request")); err == nil {
 		t.Fatal("read no layers without an error")
+	}
+}
+
+type fakeRoadbed struct {
+	t      *testing.T
+	sock   string
+	events chan net.Conn
+}
+
+func newFakeRoadbed(t *testing.T, reply func(req string) string) *fakeRoadbed {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Roadbed sockets are Unix ones")
+	}
+	dir, err := os.MkdirTemp("", "roadbed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	t.Cleanup(func() { settle(wait) })
+	sock := filepath.Join(dir, "roadbed.wayland-1.99.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	f := &fakeRoadbed{t: t, sock: sock, events: make(chan net.Conn, 8)}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				r := bufio.NewReader(conn)
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil {
+						conn.Close()
+						return
+					}
+					var req string
+					if json.Unmarshal([]byte(strings.TrimSpace(line)), &req) != nil {
+						req = strings.TrimSpace(line)
+					}
+					if req == "EventStream" {
+						_, _ = io.WriteString(conn, `{"Ok":"Handled"}`+"\n")
+						f.events <- conn
+						return
+					}
+					_, _ = io.WriteString(conn, reply(req)+"\n")
+				}
+			}(c)
+		}
+	}()
+	return f
+}
+
+func (f *fakeRoadbed) conn() net.Conn {
+	f.t.Helper()
+	select {
+	case c := <-f.events:
+		return c
+	case <-time.After(wait):
+		f.t.Fatal("nothing listens for Roadbed events")
+		return nil
+	}
+}
+
+func TestRoadbedReportsPressesUntilClosed(t *testing.T) {
+	f := newFakeRoadbed(t, func(string) string { return `{"Err":"unused"}` })
+	ch := make(chan event, 8)
+	p := watchRoadbedAt(f.sock, func(e event) { ch <- e })
+	if p == nil {
+		t.Fatal("watchRoadbedAt returned nil")
+	}
+	ev := f.conn()
+	t.Cleanup(func() { ev.Close() })
+	fmt.Fprint(ev, "{\"WorkspacesChanged\":{\"workspaces\":[]}}\n")
+	fmt.Fprint(ev, "{\"RoadbedPointerPress\":{\"x\":2600.5,\"y\":120.25,\"button\":272}}\n")
+	if e := next(t, ch); e != (event{press: Press{2600.5, 120.25}, roadbed: true}) {
+		t.Fatalf("got %+v", e)
+	}
+	if p.lost() {
+		t.Fatal("lost")
+	}
+	p.close()
+	if !settle(time.Millisecond) {
+		t.Fatal("roadbed close left bind work running")
+	}
+	select {
+	case e := <-ch:
+		t.Fatalf("got %+v after closing", e)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	p2 := watchRoadbedAt(f.sock, func(e event) { ch <- e })
+	if p2 == nil {
+		t.Fatal("second watchRoadbedAt returned nil")
+	}
+	f.conn().Close()
+	if e := next(t, ch); !e.lost || !e.roadbed || !p2.lost() {
+		t.Fatalf("disconnect event = %+v, lost=%v", e, p2.lost())
+	}
+}
+
+func TestParseRoadbedLayers(t *testing.T) {
+	raw := []byte(`{"Ok":{"RoadbedLayers":[
+		{"namespace":"wp","output":"DP-3","layer":"background","x":0,"y":0,"width":2560,"height":1440,"pid":null},
+		{"namespace":"dock","output":"DP-3","layer":"bottom","x":0,"y":1400,"width":2560,"height":40,"pid":2},
+		{"namespace":"gantry","output":"DP-2","layer":"top","x":2560,"y":1396,"width":2560,"height":38,"pid":3},
+		{"namespace":"broker-board","output":"DP-2","layer":"overlay","x":2560,"y":0,"width":2560,"height":1396,"pid":4}
+	]}}`)
+	got, err := parseRoadbedLayers(raw)
+	want := []layer{
+		{X: 0, Y: 0, W: 2560, H: 1440, Namespace: "wp", PID: 0, level: "0"},
+		{X: 0, Y: 1400, W: 2560, H: 40, Namespace: "dock", PID: 2, level: "1"},
+		{X: 2560, Y: 1396, W: 2560, H: 38, Namespace: "gantry", PID: 3, level: "2"},
+		{X: 2560, Y: 0, W: 2560, H: 1396, Namespace: "broker-board", PID: 4, level: "3"},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v err=%v", got, err)
+	}
+	for _, bad := range []string{
+		`{"Err":"unknown request"}`,
+		`{"Ok":{"Version":"0.1.0"}}`,
+		`not json`,
+	} {
+		if _, err := parseRoadbedLayers([]byte(bad)); err == nil {
+			t.Errorf("parseRoadbedLayers accepted %s", bad)
+		}
 	}
 }
